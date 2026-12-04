@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import {
   BarChart3,
+  Users,
   Bot,
   ThumbsUp,
   BookOpen,
@@ -13,6 +14,7 @@ import {
   Database,
 } from 'lucide-react'
 import OverviewTab from './components/OverviewTab.jsx'
+import UsersTab from './components/UsersTab.jsx'
 import AgentsModelsTab from './components/AgentsModelsTab.jsx'
 import { QualityTab, NotebookLMTab } from './components/QualityNotebookTab.jsx'
 import AuditTab from './components/AuditTab.jsx'
@@ -20,6 +22,7 @@ import ArchitectureTab from './components/ArchitectureTab.jsx'
 
 const TABS = [
   { id: 'overview', label: 'Executive Overview & ROI', icon: BarChart3 },
+  { id: 'users', label: 'User-Level Adoption', icon: Users },
   { id: 'agents', label: 'Agents, Models & Tokens', icon: Bot },
   { id: 'quality', label: 'Quality & Knowledge Gaps', icon: ThumbsUp },
   { id: 'notebooklm', label: 'NotebookLM Enterprise', icon: BookOpen },
@@ -38,6 +41,15 @@ export default function App() {
   const [tabData, setTabData] = useState({})
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [userFilters, setUserFilters] = useState({
+    dept: 'all',
+    tier: 'all',
+    sort: 'tokens',
+    q: '',
+    page: 1,
+    page_size: 25,
+    unmask: false,
+  })
   const [auditFilters, setAuditFilters] = useState({
     product: 'all',
     category: 'all',
@@ -83,6 +95,20 @@ export default function App() {
         let url = ''
         if (activeTab === 'overview') {
           url = `/api/overview?mode=${mode}&days=${days}&refresh=${refresh}`
+        } else if (activeTab === 'users') {
+          const qs = new URLSearchParams({
+            mode,
+            days: String(days),
+            dept: userFilters.dept,
+            tier: userFilters.tier,
+            sort: userFilters.sort,
+            q: userFilters.q,
+            page: String(userFilters.page),
+            page_size: String(userFilters.page_size),
+            unmask: String(userFilters.unmask),
+            refresh: String(refresh),
+          })
+          url = `/api/users?${qs.toString()}`
         } else if (activeTab === 'agents') {
           url = `/api/agents-models?mode=${mode}&days=${days}&refresh=${refresh}`
         } else if (activeTab === 'quality') {
@@ -114,7 +140,7 @@ export default function App() {
         setLoading(false)
       }
     },
-    [activeTab, mode, days, auditFilters, fetchJson]
+    [activeTab, mode, days, userFilters, auditFilters, fetchJson]
   )
 
   useEffect(() => {
@@ -295,6 +321,17 @@ export default function App() {
           <main>
             {activeTab === 'overview' && (
               <OverviewTab data={tabData.overview} days={days} mode={mode} isDark={isDark} />
+            )}
+            {activeTab === 'users' && (
+              <UsersTab
+                data={tabData.users}
+                filters={userFilters}
+                setFilters={setUserFilters}
+                loading={loading}
+                mode={mode}
+                days={days}
+                isDark={isDark}
+              />
             )}
             {activeTab === 'agents' && <AgentsModelsTab data={tabData.agents} isDark={isDark} />}
             {activeTab === 'quality' && <QualityTab data={tabData.quality} isDark={isDark} />}

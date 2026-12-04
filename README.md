@@ -27,8 +27,8 @@ Gemini Enterprise includes a built-in Looker-powered console dashboard (`Gemini 
    - `discoveryengine.googleapis.com%2Fnotebooklm_enterprise_user_activity` — **9 methods** (`CreateNotebook`, `ShareNotebook`, `DeleteNotebook`, `BatchDeleteNotebooks`, `GetNotebook`, `BatchCreateSources`, `UploadSourceFile`, `InteractSources`, `GenerateFreeFormStreamed`).
    - `discoveryengine.googleapis.com%2Fgen_ai.*` — **OpenTelemetry GenAI inference details** capturing real `gen_ai.usage.input_tokens`, `output_tokens`, `reasoning_output_tokens`, and `cache_read.input_tokens`.
 2. **Method-Isolated Partitioned Datasets**: Eliminates BigQuery streaming schema collisions across polymorphic RPC payloads with least-privilege dataset-scoped IAM.
-3. **Unified Abstraction Views & Executive Decision Mart**: Deploys `ge_transformed.ge_logs`, `nlm_transformed.nlm_logs`, `ge_transformed.v_exec_genai_token_usage`, and `v_exec_*` executive views cleanly on Day 0.
-4. **Executive Usage Analytics Web UI (`dashboard/`)**: React + Vite + Tailwind + Apache ECharts frontend behind a security-hardened Python BFF on `http://127.0.0.1:8050`.
+3. **Unified Abstraction Views & Executive Decision Mart**: Deploys `ge_transformed.ge_logs`, `nlm_transformed.nlm_logs`, `ge_transformed.v_exec_genai_token_usage` (with Cloud `trace` correlation to attribute real OTel token usage back to individual IAM principals), `ge_transformed.v_exec_user_adoption`, and `v_exec_*` executive views cleanly on Day 0.
+4. **Executive Usage Analytics Web UI (`dashboard/`)**: React + Vite + Tailwind + Apache ECharts frontend behind a security-hardened Python BFF on `http://127.0.0.1:8050`, featuring 7 executive modules including **Executive Overview & ROI**, **User-Level Adoption** (per-user model breadth, unique agents used, total tokens, prompt variety, Adoption Maturity Matrix, and User 360° profile drill-down), **Agents, Models & Tokens**, **Quality & Knowledge Gaps**, **NotebookLM Enterprise**, **Security & Forensic Audit**, and **Architecture & Health**.
 
 ---
 

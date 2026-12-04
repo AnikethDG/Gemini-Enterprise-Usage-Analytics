@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor
 import datetime
 import json
 import logging
@@ -63,6 +64,19 @@ ALLOWED_CATEGORIES = frozenset({
     "all", "SAFETY_OVERRIDE", "ADMIN_CHANGE", "AGENT_LIFECYCLE",
     "FILE_INGESTION", "ANSWER_SKIPPED", "FEEDBACK",
 })
+ALLOWED_USER_TIERS = frozenset({"all", "Champion", "Multi-Tool", "Regular", "Light"})
+ALLOWED_USER_SORTS = {
+    "tokens": "total_tokens DESC, total_interactions DESC",
+    "interactions": "total_interactions DESC, total_tokens DESC",
+    "models": "unique_models DESC, total_interactions DESC",
+    "agents": "unique_agents DESC, total_interactions DESC",
+    "variety": "query_variety DESC, total_interactions DESC",
+    "active_days": "active_days DESC, total_interactions DESC",
+    "adoption_score": "adoption_score DESC, total_interactions DESC",
+    "notebooklm": "nlm_interactions DESC, total_interactions DESC",
+}
+SAFE_HASH_RE = re.compile(r"^[a-f0-9]{64}$")
+SAFE_DEPT_RE = re.compile(r"^[A-Za-z0-9 &/_-]{1,48}$")
 
 # Sliding-window per-IP rate limiter
 RATE_LIMIT_MAX = 120
@@ -754,6 +768,389 @@ def handle_audit(
   }
 
 
+def handle_users(
+    mode: str,
+    days: int,
+    dept: str,
+    tier: str,
+    sort_by: str,
+    search_q: str,
+    page: int,
+    page_size: int,
+    unmask: bool,
+) -> dict[str, Any]:
+  proj, ge_tbl, nlm_tbl, tok_tbl = dataset_refs(mode)
+  order_clause = ALLOWED_USER_SORTS.get(sort_by, ALLOWED_USER_SORTS["tokens"])
+  offset = (page - 1) * page_size
+  params = [
+      bigquery.ScalarQueryParameter("days", "INT64", days),
+      bigquery.ScalarQueryParameter("dept", "STRING", dept),
+      bigquery.ScalarQueryParameter("tier", "STRING", tier),
+      bigquery.ScalarQueryParameter("search_q", "STRING", search_q.lower()),
+      bigquery.ScalarQueryParameter("limit_n", "INT64", page_size),
+      bigquery.ScalarQueryParameter("offset_n", "INT64", offset),
+  ]
+
+  if mode == "demo":
+    demo_ds = validate_identifier(DEMO_DATASET, "demo dataset")
+    dept_cte = f"""
+    dept_map AS (
+      SELECT userIamPrincipal AS user_principal, ANY_VALUE(department) AS department
+      FROM `{proj}.{demo_ds}.department_directory`
+      GROUP BY user_principal
+    ),
+    """
+    dept_expr = "COALESCE(dm.department, 'Enterprise')"
+    dept_join = "LEFT JOIN dept_map dm ON COALESCE(g.user_principal, n.user_principal) = dm.user_principal"
+  else:
+    dept_cte = ""
+    dept_expr = "'Live Workspace'"
+    dept_join = ""
+
+  base_cte = f"""
+  WITH {dept_cte}
+  ge_u AS (
+    SELECT
+      COALESCE(NULLIF(userIamPrincipal, ''), '<elided>') AS user_principal,
+      COUNT(*) AS ge_interactions,
+      COUNT(DISTINCT DATE(timestamp)) AS ge_days,
+      COUNT(DISTINCT session_id) AS unique_sessions,
+      COUNT(DISTINCT NULLIF(model_used, '')) AS unique_models,
+      ARRAY_AGG(DISTINCT model_used IGNORE NULLS ORDER BY model_used LIMIT 8) AS models_list,
+      COUNT(DISTINCT COALESCE(NULLIF(agent_display_name, ''), NULLIF(agent_id, ''), IF(is_core_assistant, 'Core Assistant', NULL))) AS unique_agents,
+      ARRAY_AGG(DISTINCT COALESCE(NULLIF(agent_display_name, ''), NULLIF(agent_id, ''), IF(is_core_assistant, 'Core Assistant', NULL)) IGNORE NULLS LIMIT 8) AS agents_list,
+      COUNT(DISTINCT NULLIF(methodName, '')) AS unique_methods,
+      COUNT(DISTINCT IF(userQuery IS NOT NULL AND LENGTH(TRIM(userQuery)) > 2, LOWER(TRIM(userQuery)), NULL)) AS query_variety,
+      COUNTIF(answer_state = 'SUCCEEDED') AS succeeded_answers,
+      COUNTIF(answer_state IN ('SUCCEEDED', 'SKIPPED', 'FAILED')) AS total_answers,
+      COUNTIF(feedback_type = 'FEEDBACK_TYPE_POSITIVE') AS likes,
+      COUNTIF(feedback_type = 'FEEDBACK_TYPE_NEGATIVE') AS dislikes,
+      ROUND(AVG(IF(grounding_reference_count > 0, grounding_reference_count, NULL)), 1) AS avg_citations,
+      SUM(COALESCE(coscientist_input_tokens, 0) + COALESCE(coscientist_output_tokens, 0)) AS coscientist_tokens,
+      MAX(timestamp) AS ge_last_ts
+    FROM {ge_tbl}
+    WHERE timestamp >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL @days DAY)
+    GROUP BY user_principal
+  ),
+  nlm_u AS (
+    SELECT
+      COALESCE(NULLIF(userIamPrincipal, ''), '<elided>') AS user_principal,
+      COUNT(*) AS nlm_interactions,
+      COUNT(DISTINCT NULLIF(notebook_id, '')) AS unique_notebooks,
+      COUNT(DISTINCT DATE(timestamp)) AS nlm_days,
+      COUNT(DISTINCT IF(userQuery IS NOT NULL AND LENGTH(TRIM(userQuery)) > 2, LOWER(TRIM(userQuery)), NULL)) AS nlm_query_variety,
+      MAX(timestamp) AS nlm_last_ts
+    FROM {nlm_tbl}
+    WHERE timestamp >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL @days DAY)
+    GROUP BY user_principal
+  ),
+  tok_u AS (
+    SELECT
+      COALESCE(NULLIF(user_id, ''), '<elided>') AS user_principal,
+      SUM(input_tokens) AS otel_input_tokens,
+      SUM(output_tokens) AS otel_output_tokens,
+      SUM(cache_read_input_tokens) AS otel_cache_tokens
+    FROM {tok_tbl}
+    WHERE timestamp >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL @days DAY)
+    GROUP BY user_principal
+  ),
+  combined AS (
+    SELECT
+      COALESCE(g.user_principal, n.user_principal) AS user_principal,
+      TO_HEX(SHA256(COALESCE(g.user_principal, n.user_principal))) AS user_hash,
+      {dept_expr} AS department,
+      COALESCE(g.ge_interactions, 0) AS ge_interactions,
+      COALESCE(n.nlm_interactions, 0) AS nlm_interactions,
+      COALESCE(g.ge_interactions, 0) + COALESCE(n.nlm_interactions, 0) AS total_interactions,
+      GREATEST(COALESCE(g.ge_days, 0), COALESCE(n.nlm_days, 0)) AS active_days,
+      COALESCE(g.unique_sessions, 0) AS unique_sessions,
+      COALESCE(g.unique_models, 0) AS unique_models,
+      COALESCE(g.models_list, []) AS models_list,
+      COALESCE(g.unique_agents, 0) AS unique_agents,
+      COALESCE(g.agents_list, []) AS agents_list,
+      COALESCE(g.unique_methods, 0) AS unique_methods,
+      COALESCE(g.query_variety, 0) + COALESCE(n.nlm_query_variety, 0) AS query_variety,
+      COALESCE(n.unique_notebooks, 0) AS unique_notebooks,
+      COALESCE(t.otel_input_tokens, 0) AS otel_input_tokens,
+      COALESCE(t.otel_output_tokens, 0) AS otel_output_tokens,
+      COALESCE(t.otel_cache_tokens, 0) AS otel_cache_tokens,
+      COALESCE(g.coscientist_tokens, 0) AS coscientist_tokens,
+      COALESCE(t.otel_input_tokens, 0) + COALESCE(t.otel_output_tokens, 0) + COALESCE(g.coscientist_tokens, 0) AS total_tokens,
+      ROUND(100.0 * SAFE_DIVIDE(COALESCE(g.succeeded_answers, 0), GREATEST(COALESCE(g.total_answers, 0), 1)), 1) AS success_rate_pct,
+      COALESCE(g.avg_citations, 0.0) AS avg_citations,
+      COALESCE(g.likes, 0) AS likes,
+      COALESCE(g.dislikes, 0) AS dislikes,
+      GREATEST(COALESCE(g.ge_last_ts, TIMESTAMP('1970-01-01')), COALESCE(n.nlm_last_ts, TIMESTAMP('1970-01-01'))) AS last_active_ts,
+      -- Composite 0-100 User-Level Adoption Maturity Score
+      CAST(LEAST(100, ROUND(
+        LEAST(30, GREATEST(COALESCE(g.ge_days, 0), COALESCE(n.nlm_days, 0)) * 2.5) +
+        LEAST(25, COALESCE(g.unique_agents, 0) * 5.0) +
+        LEAST(20, COALESCE(g.unique_models, 0) * 6.5) +
+        LEAST(15, (COALESCE(g.query_variety, 0) + COALESCE(n.nlm_query_variety, 0)) * 1.5) +
+        IF(COALESCE(g.ge_interactions, 0) > 0 AND COALESCE(n.nlm_interactions, 0) > 0, 10, 0)
+      )) AS INT64) AS adoption_score
+    FROM ge_u g
+    FULL OUTER JOIN nlm_u n ON g.user_principal = n.user_principal
+    LEFT JOIN tok_u t ON COALESCE(g.user_principal, n.user_principal) = t.user_principal
+    {dept_join}
+  ),
+  tiered AS (
+    SELECT
+      *,
+      CASE
+        WHEN adoption_score >= 70 OR (unique_agents >= 4 AND total_interactions >= 12) THEN 'Champion'
+        WHEN unique_agents >= 2 AND unique_models >= 2 THEN 'Multi-Tool'
+        WHEN total_interactions >= 5 THEN 'Regular'
+        ELSE 'Light'
+      END AS adoption_tier
+    FROM combined
+  ),
+  filtered AS (
+    SELECT * FROM tiered
+    WHERE (@dept = 'all' OR department = @dept)
+      AND (@tier = 'all' OR adoption_tier = @tier)
+      AND (@search_q = '' OR CONTAINS_SUBSTR(LOWER(user_principal), @search_q)
+           OR CONTAINS_SUBSTR(LOWER(department), @search_q))
+  )
+  """
+
+  summary_sql = base_cte + """
+  , ranked AS (
+    SELECT
+      *,
+      ROW_NUMBER() OVER (ORDER BY total_tokens DESC) AS tok_rank,
+      COUNT(*) OVER () AS total_u
+    FROM tiered
+  )
+  SELECT
+    (SELECT COUNT(*) FROM filtered) AS matching_users,
+    COUNT(*) AS total_active_users,
+    COUNTIF(adoption_tier = 'Champion') AS champion_users,
+    COUNTIF(unique_agents >= 2 OR unique_models >= 2) AS multi_capability_users,
+    COUNTIF(ge_interactions > 0 AND nlm_interactions > 0) AS cross_product_users,
+    ROUND(AVG(unique_agents), 2) AS avg_unique_agents,
+    ROUND(AVG(unique_models), 2) AS avg_unique_models,
+    ROUND(AVG(query_variety), 1) AS avg_query_variety,
+    ROUND(AVG(adoption_score), 1) AS avg_adoption_score,
+    SUM(total_tokens) AS sum_all_tokens,
+    ROUND(100.0 * SAFE_DIVIDE(SUM(IF(tok_rank <= GREATEST(1, CAST(CEIL(total_u * 0.10) AS INT64)), total_tokens, 0)), GREATEST(SUM(total_tokens), 1)), 1) AS top10_token_share_pct
+  FROM ranked
+  """
+
+  # Top 15 leaderboard rows for the interactive leaderboard chart (based on active sort_by)
+  top15_sql = base_cte + f"""
+  SELECT
+    user_principal, user_hash, department, adoption_tier, adoption_score,
+    total_interactions, ge_interactions, nlm_interactions,
+    total_tokens, unique_models, unique_agents, query_variety, active_days
+  FROM filtered
+  ORDER BY {order_clause}
+  LIMIT 15
+  """
+
+  # Scatter matrix sample (stratified up to 180 users across all 4 adoption tiers)
+  scatter_sql = base_cte + """
+  SELECT
+    user_principal, user_hash, department, adoption_tier, adoption_score,
+    active_days, unique_agents, unique_models, query_variety, total_interactions, total_tokens
+  FROM (
+    SELECT
+      *,
+      ROW_NUMBER() OVER (PARTITION BY adoption_tier ORDER BY total_tokens DESC, total_interactions DESC) AS tier_rn
+    FROM filtered
+  )
+  WHERE tier_rn <= 50
+  ORDER BY tier_rn ASC, total_tokens DESC
+  LIMIT 180
+  """
+
+  # Paginated leaderboard table
+  table_sql = base_cte + f"""
+  SELECT * FROM filtered
+  ORDER BY {order_clause}
+  LIMIT @limit_n OFFSET @offset_n
+  """
+
+  depts_sql = base_cte + """
+  SELECT DISTINCT department FROM tiered ORDER BY department
+  """
+
+  with ThreadPoolExecutor(max_workers=5) as pool:
+    f_summary = pool.submit(run_bq, summary_sql, params)
+    f_top15 = pool.submit(run_bq, top15_sql, params)
+    f_scatter = pool.submit(run_bq, scatter_sql, params)
+    f_rows = pool.submit(run_bq, table_sql, params)
+    f_depts = pool.submit(run_bq, depts_sql, params)
+    summary = (f_summary.result() or [{}])[0]
+    top15 = f_top15.result()
+    scatter = f_scatter.result()
+    rows = f_rows.result()
+    departments = [r["department"] for r in f_depts.result()]
+
+  for r in top15:
+    r["user_display"] = mask_email(r.pop("user_principal", ""), unmask=unmask)
+  for r in scatter:
+    r["user_display"] = mask_email(r.pop("user_principal", ""), unmask=unmask)
+  for r in rows:
+    r["user_display"] = mask_email(r.pop("user_principal", ""), unmask=unmask)
+
+  return {
+      "mode": mode,
+      "days": days,
+      "sort_by": sort_by,
+      "page": page,
+      "page_size": page_size,
+      "pii_masked": not unmask,
+      "summary": summary,
+      "departments": departments,
+      "top15": top15,
+      "scatter": scatter,
+      "rows": rows,
+  }
+
+
+def handle_user_detail(mode: str, days: int, user_hash: str, unmask: bool) -> dict[str, Any]:
+  _, ge_tbl, nlm_tbl, tok_tbl = dataset_refs(mode)
+  params = [
+      bigquery.ScalarQueryParameter("days", "INT64", days),
+      bigquery.ScalarQueryParameter("user_hash", "STRING", user_hash),
+  ]
+
+  profile_sql = f"""
+  WITH g AS (
+    SELECT
+      COALESCE(NULLIF(userIamPrincipal, ''), '<elided>') AS user_principal,
+      COUNT(*) AS ge_interactions,
+      COUNT(DISTINCT DATE(timestamp)) AS active_days,
+      COUNT(DISTINCT session_id) AS unique_sessions,
+      COUNT(DISTINCT NULLIF(model_used, '')) AS unique_models,
+      COUNT(DISTINCT COALESCE(NULLIF(agent_display_name, ''), NULLIF(agent_id, ''), IF(is_core_assistant, 'Core Assistant', NULL))) AS unique_agents,
+      COUNT(DISTINCT IF(userQuery IS NOT NULL AND LENGTH(TRIM(userQuery)) > 2, LOWER(TRIM(userQuery)), NULL)) AS query_variety,
+      COUNTIF(answer_state = 'SUCCEEDED') AS succeeded_answers,
+      COUNTIF(answer_state = 'SKIPPED') AS skipped_answers,
+      COUNTIF(feedback_type = 'FEEDBACK_TYPE_POSITIVE') AS likes,
+      COUNTIF(feedback_type = 'FEEDBACK_TYPE_NEGATIVE') AS dislikes,
+      SUM(COALESCE(coscientist_input_tokens, 0) + COALESCE(coscientist_output_tokens, 0)) AS coscientist_tokens,
+      MAX(timestamp) AS last_active_ts
+    FROM {ge_tbl}
+    WHERE timestamp >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL @days DAY)
+      AND TO_HEX(SHA256(COALESCE(NULLIF(userIamPrincipal, ''), '<elided>'))) = @user_hash
+    GROUP BY user_principal
+  ),
+  n AS (
+    SELECT
+      COALESCE(NULLIF(userIamPrincipal, ''), '<elided>') AS user_principal,
+      COUNT(*) AS nlm_interactions,
+      COUNT(DISTINCT NULLIF(notebook_id, '')) AS unique_notebooks
+    FROM {nlm_tbl}
+    WHERE timestamp >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL @days DAY)
+      AND TO_HEX(SHA256(COALESCE(NULLIF(userIamPrincipal, ''), '<elided>'))) = @user_hash
+    GROUP BY user_principal
+  ),
+  t AS (
+    SELECT
+      SUM(input_tokens) AS otel_input_tokens,
+      SUM(output_tokens) AS otel_output_tokens,
+      SUM(cache_read_input_tokens) AS otel_cache_tokens
+    FROM {tok_tbl}
+    WHERE timestamp >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL @days DAY)
+      AND TO_HEX(SHA256(COALESCE(NULLIF(user_id, ''), '<elided>'))) = @user_hash
+  )
+  SELECT
+    COALESCE(g.user_principal, n.user_principal) AS user_principal,
+    COALESCE(g.ge_interactions, 0) AS ge_interactions,
+    COALESCE(n.nlm_interactions, 0) AS nlm_interactions,
+    COALESCE(n.unique_notebooks, 0) AS unique_notebooks,
+    COALESCE(g.active_days, 0) AS active_days,
+    COALESCE(g.unique_sessions, 0) AS unique_sessions,
+    COALESCE(g.unique_models, 0) AS unique_models,
+    COALESCE(g.unique_agents, 0) AS unique_agents,
+    COALESCE(g.query_variety, 0) AS query_variety,
+    COALESCE(g.succeeded_answers, 0) AS succeeded_answers,
+    COALESCE(g.skipped_answers, 0) AS skipped_answers,
+    COALESCE(g.likes, 0) AS likes,
+    COALESCE(g.dislikes, 0) AS dislikes,
+    COALESCE(g.coscientist_tokens, 0) AS coscientist_tokens,
+    COALESCE((SELECT otel_input_tokens FROM t), 0) AS otel_input_tokens,
+    COALESCE((SELECT otel_output_tokens FROM t), 0) AS otel_output_tokens,
+    COALESCE((SELECT otel_cache_tokens FROM t), 0) AS otel_cache_tokens,
+    g.last_active_ts
+  FROM g FULL OUTER JOIN n ON g.user_principal = n.user_principal
+  """
+  models_sql = f"""
+  SELECT
+    COALESCE(NULLIF(model_used, ''), 'auto-routed') AS model_used,
+    COUNT(*) AS calls,
+    COUNTIF(model_selection_mode = 'MODEL_SELECTION_MODE_EXPLICIT') AS explicit_calls,
+    COUNTIF(model_selection_mode != 'MODEL_SELECTION_MODE_EXPLICIT' OR model_selection_mode IS NULL) AS auto_calls
+  FROM {ge_tbl}
+  WHERE timestamp >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL @days DAY)
+    AND TO_HEX(SHA256(COALESCE(NULLIF(userIamPrincipal, ''), '<elided>'))) = @user_hash
+    AND model_used IS NOT NULL AND model_used != ''
+  GROUP BY 1
+  ORDER BY calls DESC
+  """
+
+  agents_sql = f"""
+  SELECT
+    COALESCE(NULLIF(agent_display_name, ''), NULLIF(agent_id, ''), IF(is_core_assistant, 'Core Assistant', 'Platform API')) AS agent_name,
+    COALESCE(NULLIF(agent_kind, ''), IF(is_core_assistant, 'CORE_ASSISTANT', 'STANDARD')) AS agent_kind,
+    COUNT(*) AS calls
+  FROM {ge_tbl}
+  WHERE timestamp >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL @days DAY)
+    AND TO_HEX(SHA256(COALESCE(NULLIF(userIamPrincipal, ''), '<elided>'))) = @user_hash
+    AND (agent_id IS NOT NULL OR agent_display_name IS NOT NULL OR is_core_assistant = TRUE)
+  GROUP BY 1, 2
+  ORDER BY calls DESC
+  """
+
+  queries_sql = f"""
+  WITH q AS (
+    SELECT 'Gemini Enterprise' AS product, methodName, TRIM(userQuery) AS query, MAX(timestamp) AS last_ts, COUNT(*) AS times_asked
+    FROM {ge_tbl}
+    WHERE timestamp >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL @days DAY)
+      AND TO_HEX(SHA256(COALESCE(NULLIF(userIamPrincipal, ''), '<elided>'))) = @user_hash
+      AND userQuery IS NOT NULL AND LENGTH(TRIM(userQuery)) > 2
+    GROUP BY 1, 2, 3
+    UNION ALL
+    SELECT 'NotebookLM' AS product, methodName, TRIM(userQuery) AS query, MAX(timestamp) AS last_ts, COUNT(*) AS times_asked
+    FROM {nlm_tbl}
+    WHERE timestamp >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL @days DAY)
+      AND TO_HEX(SHA256(COALESCE(NULLIF(userIamPrincipal, ''), '<elided>'))) = @user_hash
+      AND userQuery IS NOT NULL AND LENGTH(TRIM(userQuery)) > 2
+    GROUP BY 1, 2, 3
+  )
+  SELECT * FROM q
+  ORDER BY last_ts DESC
+  LIMIT 15
+  """
+
+  with ThreadPoolExecutor(max_workers=4) as pool:
+    f_prof = pool.submit(run_bq, profile_sql, params)
+    f_models = pool.submit(run_bq, models_sql, params)
+    f_agents = pool.submit(run_bq, agents_sql, params)
+    f_queries = pool.submit(run_bq, queries_sql, params)
+    prof_rows = f_prof.result()
+    models_used = f_models.result()
+    agents_used = f_agents.result()
+    distinct_queries = f_queries.result()
+
+  profile = prof_rows[0] if prof_rows else {}
+  if profile:
+    profile["user_display"] = mask_email(profile.pop("user_principal", ""), unmask=unmask)
+
+  return {
+      "mode": mode,
+      "days": days,
+      "user_hash": user_hash,
+      "pii_masked": not unmask,
+      "profile": profile,
+      "models_used": models_used,
+      "agents_used": agents_used,
+      "distinct_queries": distinct_queries,
+  }
+
+
 def handle_architecture(mode: str) -> dict[str, Any]:
   health = handle_health(mode)
   return {
@@ -942,6 +1339,37 @@ class AnalyticsHandler(BaseHTTPRequestHandler):
         res = cached_query(f"quality:{mode}:{days}", refresh, lambda: handle_quality(mode, days))
       elif path == "/api/notebooklm":
         res = cached_query(f"nlm:{mode}:{days}", refresh, lambda: handle_notebooklm(mode, days))
+      elif path == "/api/users":
+        dept = q_str("dept", "all")
+        if dept != "all" and not SAFE_DEPT_RE.match(dept):
+          raise ValueError("Invalid department filter")
+        tier = q_str("tier", "all")
+        if tier not in ALLOWED_USER_TIERS:
+          raise ValueError("Invalid adoption tier filter")
+        sort_by = q_str("sort", "tokens").lower()
+        if sort_by not in ALLOWED_USER_SORTS:
+          raise ValueError("Invalid sort parameter")
+        search_q = q_str("q", "")[:120]
+        page = q_int("page", 1, 1, 500)
+        page_size = q_int("page_size", 25, 10, 100)
+        unmask = q_str("unmask", "false").lower() == "true"
+        ckey = f"users:{mode}:{days}:{dept}:{tier}:{sort_by}:{search_q}:{page}:{page_size}:{unmask}"
+        res = cached_query(
+            ckey,
+            refresh,
+            lambda: handle_users(mode, days, dept, tier, sort_by, search_q, page, page_size, unmask),
+        )
+      elif path == "/api/user-detail":
+        user_hash = q_str("user_hash", "").lower()
+        if not SAFE_HASH_RE.match(user_hash):
+          raise ValueError("Invalid user_hash parameter")
+        unmask = q_str("unmask", "false").lower() == "true"
+        ckey = f"userdetail:{mode}:{days}:{user_hash}:{unmask}"
+        res = cached_query(
+            ckey,
+            refresh,
+            lambda: handle_user_detail(mode, days, user_hash, unmask),
+        )
       elif path == "/api/audit":
         product = q_str("product", "all").lower()
         if product not in ALLOWED_PRODUCTS:

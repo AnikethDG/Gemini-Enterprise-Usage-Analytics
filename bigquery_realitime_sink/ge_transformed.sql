@@ -7,63 +7,83 @@
 
 -- Step 1: Pre-create Day-0 placeholder tables so the view compiles cleanly
 -- even before the first live log event arrives in a method dataset.
-CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}search.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP) PARTITION BY DATE(timestamp);
-CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}assist.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP) PARTITION BY DATE(timestamp);
-CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}streamassist.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP) PARTITION BY DATE(timestamp);
-CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}answerquery.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP) PARTITION BY DATE(timestamp);
-CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}createengine.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP) PARTITION BY DATE(timestamp);
-CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}updateengine.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP) PARTITION BY DATE(timestamp);
-CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}updateproject.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP) PARTITION BY DATE(timestamp);
-CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}setiampolicy.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP) PARTITION BY DATE(timestamp);
-CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}createagent.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP) PARTITION BY DATE(timestamp);
-CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}updateagent.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP) PARTITION BY DATE(timestamp);
-CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}deleteagent.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP) PARTITION BY DATE(timestamp);
-CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}createagentrequest.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP) PARTITION BY DATE(timestamp);
-CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}generategroundedcontent.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP) PARTITION BY DATE(timestamp);
-CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}updatedataconnector.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP) PARTITION BY DATE(timestamp);
-CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}addcontextfile.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP) PARTITION BY DATE(timestamp);
-CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}uploadsessionfile.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP) PARTITION BY DATE(timestamp);
-CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}writeuserevent.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP) PARTITION BY DATE(timestamp);
-CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}coscientistruncompletion.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP) PARTITION BY DATE(timestamp);
+CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}search.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP, trace STRING) PARTITION BY DATE(timestamp);
+CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}assist.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP, trace STRING) PARTITION BY DATE(timestamp);
+CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}streamassist.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP, trace STRING) PARTITION BY DATE(timestamp);
+CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}answerquery.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP, trace STRING) PARTITION BY DATE(timestamp);
+CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}createengine.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP, trace STRING) PARTITION BY DATE(timestamp);
+CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}updateengine.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP, trace STRING) PARTITION BY DATE(timestamp);
+CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}updateproject.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP, trace STRING) PARTITION BY DATE(timestamp);
+CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}setiampolicy.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP, trace STRING) PARTITION BY DATE(timestamp);
+CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}createagent.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP, trace STRING) PARTITION BY DATE(timestamp);
+CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}updateagent.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP, trace STRING) PARTITION BY DATE(timestamp);
+CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}deleteagent.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP, trace STRING) PARTITION BY DATE(timestamp);
+CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}createagentrequest.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP, trace STRING) PARTITION BY DATE(timestamp);
+CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}generategroundedcontent.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP, trace STRING) PARTITION BY DATE(timestamp);
+CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}updatedataconnector.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP, trace STRING) PARTITION BY DATE(timestamp);
+CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}addcontextfile.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP, trace STRING) PARTITION BY DATE(timestamp);
+CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}uploadsessionfile.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP, trace STRING) PARTITION BY DATE(timestamp);
+CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}writeuserevent.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP, trace STRING) PARTITION BY DATE(timestamp);
+CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GE_DATASET_PREFIX}coscientistruncompletion.discoveryengine_googleapis_com_gemini_enterprise_user_activity` (jsonPayload STRUCT<_init BOOL>, timestamp TIMESTAMP, trace STRING) PARTITION BY DATE(timestamp);
+
+-- Ensure trace column exists on any pre-existing Day-0 placeholder tables for OTel token correlation
+ALTER TABLE `${PROJECT_ID}.${GE_DATASET_PREFIX}search.discoveryengine_googleapis_com_gemini_enterprise_user_activity` ADD COLUMN IF NOT EXISTS trace STRING;
+ALTER TABLE `${PROJECT_ID}.${GE_DATASET_PREFIX}assist.discoveryengine_googleapis_com_gemini_enterprise_user_activity` ADD COLUMN IF NOT EXISTS trace STRING;
+ALTER TABLE `${PROJECT_ID}.${GE_DATASET_PREFIX}streamassist.discoveryengine_googleapis_com_gemini_enterprise_user_activity` ADD COLUMN IF NOT EXISTS trace STRING;
+ALTER TABLE `${PROJECT_ID}.${GE_DATASET_PREFIX}answerquery.discoveryengine_googleapis_com_gemini_enterprise_user_activity` ADD COLUMN IF NOT EXISTS trace STRING;
+ALTER TABLE `${PROJECT_ID}.${GE_DATASET_PREFIX}createengine.discoveryengine_googleapis_com_gemini_enterprise_user_activity` ADD COLUMN IF NOT EXISTS trace STRING;
+ALTER TABLE `${PROJECT_ID}.${GE_DATASET_PREFIX}updateengine.discoveryengine_googleapis_com_gemini_enterprise_user_activity` ADD COLUMN IF NOT EXISTS trace STRING;
+ALTER TABLE `${PROJECT_ID}.${GE_DATASET_PREFIX}updateproject.discoveryengine_googleapis_com_gemini_enterprise_user_activity` ADD COLUMN IF NOT EXISTS trace STRING;
+ALTER TABLE `${PROJECT_ID}.${GE_DATASET_PREFIX}setiampolicy.discoveryengine_googleapis_com_gemini_enterprise_user_activity` ADD COLUMN IF NOT EXISTS trace STRING;
+ALTER TABLE `${PROJECT_ID}.${GE_DATASET_PREFIX}createagent.discoveryengine_googleapis_com_gemini_enterprise_user_activity` ADD COLUMN IF NOT EXISTS trace STRING;
+ALTER TABLE `${PROJECT_ID}.${GE_DATASET_PREFIX}updateagent.discoveryengine_googleapis_com_gemini_enterprise_user_activity` ADD COLUMN IF NOT EXISTS trace STRING;
+ALTER TABLE `${PROJECT_ID}.${GE_DATASET_PREFIX}deleteagent.discoveryengine_googleapis_com_gemini_enterprise_user_activity` ADD COLUMN IF NOT EXISTS trace STRING;
+ALTER TABLE `${PROJECT_ID}.${GE_DATASET_PREFIX}createagentrequest.discoveryengine_googleapis_com_gemini_enterprise_user_activity` ADD COLUMN IF NOT EXISTS trace STRING;
+ALTER TABLE `${PROJECT_ID}.${GE_DATASET_PREFIX}generategroundedcontent.discoveryengine_googleapis_com_gemini_enterprise_user_activity` ADD COLUMN IF NOT EXISTS trace STRING;
+ALTER TABLE `${PROJECT_ID}.${GE_DATASET_PREFIX}updatedataconnector.discoveryengine_googleapis_com_gemini_enterprise_user_activity` ADD COLUMN IF NOT EXISTS trace STRING;
+ALTER TABLE `${PROJECT_ID}.${GE_DATASET_PREFIX}addcontextfile.discoveryengine_googleapis_com_gemini_enterprise_user_activity` ADD COLUMN IF NOT EXISTS trace STRING;
+ALTER TABLE `${PROJECT_ID}.${GE_DATASET_PREFIX}uploadsessionfile.discoveryengine_googleapis_com_gemini_enterprise_user_activity` ADD COLUMN IF NOT EXISTS trace STRING;
+ALTER TABLE `${PROJECT_ID}.${GE_DATASET_PREFIX}writeuserevent.discoveryengine_googleapis_com_gemini_enterprise_user_activity` ADD COLUMN IF NOT EXISTS trace STRING;
+ALTER TABLE `${PROJECT_ID}.${GE_DATASET_PREFIX}coscientistruncompletion.discoveryengine_googleapis_com_gemini_enterprise_user_activity` ADD COLUMN IF NOT EXISTS trace STRING;
 
 -- Step 2: Create or replace the unified Gemini Enterprise abstraction view
 CREATE OR REPLACE VIEW `${PROJECT_ID}.${GE_TRANSFORMED_DATASET}.ge_logs` AS
 WITH raw_combined AS (
-  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}search.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
+  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp, trace FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}search.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
   UNION ALL
-  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}assist.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
+  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp, trace FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}assist.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
   UNION ALL
-  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}streamassist.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
+  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp, trace FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}streamassist.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
   UNION ALL
-  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}answerquery.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
+  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp, trace FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}answerquery.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
   UNION ALL
-  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}createengine.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
+  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp, trace FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}createengine.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
   UNION ALL
-  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}updateengine.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
+  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp, trace FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}updateengine.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
   UNION ALL
-  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}updateproject.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
+  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp, trace FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}updateproject.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
   UNION ALL
-  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}setiampolicy.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
+  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp, trace FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}setiampolicy.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
   UNION ALL
-  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}createagent.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
+  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp, trace FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}createagent.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
   UNION ALL
-  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}updateagent.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
+  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp, trace FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}updateagent.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
   UNION ALL
-  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}deleteagent.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
+  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp, trace FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}deleteagent.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
   UNION ALL
-  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}createagentrequest.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
+  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp, trace FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}createagentrequest.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
   UNION ALL
-  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}generategroundedcontent.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
+  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp, trace FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}generategroundedcontent.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
   UNION ALL
-  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}updatedataconnector.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
+  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp, trace FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}updatedataconnector.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
   UNION ALL
-  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}addcontextfile.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
+  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp, trace FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}addcontextfile.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
   UNION ALL
-  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}uploadsessionfile.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
+  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp, trace FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}uploadsessionfile.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
   UNION ALL
-  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}writeuserevent.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
+  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp, trace FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}writeuserevent.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
   UNION ALL
-  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}coscientistruncompletion.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
+  SELECT TO_JSON(jsonPayload, stringify_wide_numbers => TRUE) AS jp, timestamp, trace FROM `${PROJECT_ID}.${GE_DATASET_PREFIX}coscientistruncompletion.discoveryengine_googleapis_com_gemini_enterprise_user_activity`
 )
 SELECT
   JSON_QUERY(jp, '$.request') AS request,
@@ -229,5 +249,6 @@ SELECT
     JSON_VALUE(jp, '$.coscientistRunInfo.duration'),
     JSON_VALUE(jp, '$.coscientist_run_info.duration')
   ) AS coscientist_duration,
+  trace,
   timestamp
 FROM raw_combined;
