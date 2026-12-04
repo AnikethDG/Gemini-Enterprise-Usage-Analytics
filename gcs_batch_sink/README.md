@@ -1,41 +1,39 @@
-# GCS Batched Logs analytical stack
+# Google Cloud Storage Batch Sink: Low-Cost Archival Analytics
 
-This module establishes unified reporting from Google Cloud Logging sinks streaming **directly to Google Cloud Storage (GCS)**. Because Cloud Logging batches log events into hourly structured archives on GCS, this setup lets you query those files immediately natively within BigQuery via External Tables.
+Routes **Gemini Enterprise** (`gemini_enterprise_user_activity`), **Gemini Notebook for business** (`notebooklm_enterprise_user_activity`), and **OpenTelemetry GenAI** (`gen_ai.*`) audit logs into a GCS bucket with bucket-scoped `roles/storage.objectCreator` IAM and queries them directly via a BigQuery `JSON`-typed External Table (`raw_audit_logs`) and unified view (`gcs_ge_logs`).
 
-## Why this pattern?
+## Deployment
 
-Raw logs exported via Cloud Logging GCS destinations present nested fields in `camelCase` format, making traditional structural definitions difficult to keep unified. To securely parse unpredictable payloads, this structure relies on BigQuery native `JSON` mapping combined with automated data views!
-
-## Contents
-
-- **`gcs_transformed.sql`**: SQL schema declaring the GCS External Table interface along with dynamic parsed views.
-- **`deploy_gcs_pipeline.sh`**: Shell command to build datasets and view logic reliably via standard configuration flags.
-
-## Setup Steps
-
-### Option A: Interactive Wizard (Recommended)
-
-We provide an interactive wizard that accepts and auto-defaults all GCS paths visually! 
+### Interactive Wizard
 
 ```bash
 ./interactive_runner.sh
 ```
 
-### Option B: Manual Execution via Environment Variables
-
-Assign external parameters and compile offline sequentially:
+### Non-Interactive Deployment
 
 ```bash
-export PROJECT_ID="your_project_id"
-export GCS_DATASET="ge_raw" # Defaults to "ge_gcs_batch_logs"
+export PROJECT_ID="YOUR_GCP_PROJECT_ID"
+export APP_ID="YOUR_APP_ID"
+export LOCATION="global"
+export BQ_LOCATION="US"
+export GCS_DATASET="ge_gcs_batch_logs"
+export GCS_URI="gs://${PROJECT_ID}-ge-raw-logs/discoveryengine.googleapis.com"
 
+../enable_audit_logging.sh
 ./deploy_gcs_pipeline.sh
 ```
 
-After spinning up, you will be perfectly prepared to query records sequentially using:
+## Querying Archived Logs
 
 ```sql
-SELECT methodName, COUNT(*) 
-FROM `your_project_id.ge_raw.gcs_ge_logs`
-GROUP BY methodName;
+SELECT
+  product_surface,
+  methodName,
+  model_used,
+  COUNT(*) AS events,
+  COUNT(DISTINCT userIamPrincipal) AS unique_users
+FROM `YOUR_GCP_PROJECT_ID.ge_gcs_batch_logs.gcs_ge_logs`
+GROUP BY product_surface, methodName, model_used
+ORDER BY events DESC;
 ```
