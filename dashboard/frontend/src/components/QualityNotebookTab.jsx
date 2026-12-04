@@ -85,7 +85,7 @@ export function QualityTab({ data, isDark }) {
 
     return {
       tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
-      grid: { left: 240, right: 32, top: 16, bottom: 28 },
+      grid: { left: 272, right: 32, top: 16, bottom: 28 },
       xAxis: {
         type: 'value',
         splitLine: { lineStyle: { color: splitLineColor, type: 'dashed' } },
