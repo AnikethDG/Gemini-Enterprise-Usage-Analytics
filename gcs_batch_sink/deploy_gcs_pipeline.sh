@@ -12,7 +12,7 @@ PROJECT_ID="${PROJECT_ID:-}"
 BQ_LOCATION="${BQ_LOCATION:-US}"
 GCS_DATASET="${GCS_DATASET:-ge_gcs_batch_logs}"
 GCS_BUCKET_NAME="${GCS_BUCKET_NAME:-${PROJECT_ID}-ge-raw-logs}"
-GCS_URI="${GCS_URI:-gs://${GCS_BUCKET_NAME}/discoveryengine.googleapis.com}"
+GCS_URI="${GCS_URI:-gs://${GCS_BUCKET_NAME}}"
 
 SQL_FILE="$(cd "$(dirname "$0")" && pwd)/gcs_transformed.sql"
 
@@ -44,10 +44,10 @@ fi
 # 1. Create BigQuery Dataset
 bq mk -f -d --location="${BQ_LOCATION}" "${PROJECT_ID}:${GCS_DATASET}" >/dev/null 2>&1 || true
 
-# 2. Create/Update Cloud Logging Sink capturing GE + NotebookLM + GenAI OTel logs
+# 2. Create/Update Cloud Logging Sink capturing GE + NotebookLM + GenAI OTel + companion streams
 echo "-> Deploying Cloud Logging Sink to GCS..."
 SINK_NAME="ge_gcs_batch_sink"
-FILTER="logName=\"projects/${PROJECT_ID}/logs/discoveryengine.googleapis.com%2Fgemini_enterprise_user_activity\" OR logName=\"projects/${PROJECT_ID}/logs/discoveryengine.googleapis.com%2Fnotebooklm_enterprise_user_activity\" OR logName=~\"projects/${PROJECT_ID}/logs/discoveryengine.googleapis.com%2Fgen_ai.*\""
+FILTER="logName=\"projects/${PROJECT_ID}/logs/discoveryengine.googleapis.com%2Fgemini_enterprise_user_activity\" OR logName=\"projects/${PROJECT_ID}/logs/discoveryengine.googleapis.com%2Fnotebooklm_enterprise_user_activity\" OR logName=~\"projects/${PROJECT_ID}/logs/discoveryengine.googleapis.com%2Fgen_ai.*\" OR logName=\"projects/${PROJECT_ID}/logs/discoveryengine.googleapis.com%2Fapi_errors\" OR logName=\"projects/${PROJECT_ID}/logs/discoveryengine.googleapis.com%2Fconnector_activity\" OR logName=\"projects/${PROJECT_ID}/logs/businessaicode.googleapis.com%2Finference_response\""
 
 if gcloud logging sinks describe "$SINK_NAME" --project="${PROJECT_ID}" >/dev/null 2>&1; then
     echo "-> Sink exists, updating..."

@@ -33,6 +33,9 @@ echo "======================================================================"
 echo "-> Verifying Destination Datasets..."
 bq mk -f -d --location="${BQ_LOCATION}" "${PROJECT_ID}:${GE_TRANSFORMED_DATASET}" >/dev/null 2>&1 || true
 bq mk -f -d --location="${BQ_LOCATION}" "${PROJECT_ID}:${NLM_TRANSFORMED_DATASET}" >/dev/null 2>&1 || true
+for EXTRA_SUFFIX in genai_otel api_errors connector_activity ai_dev_tokens; do
+  bq mk -f -d --location="${BQ_LOCATION}" "${PROJECT_ID}:${GE_DATASET_PREFIX}${EXTRA_SUFFIX}" >/dev/null 2>&1 || true
+done
 
 run_templated_sql() {
   local SQL_FILE="$1"

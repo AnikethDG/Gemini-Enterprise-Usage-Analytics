@@ -9,6 +9,8 @@ Automates provisioning of method-isolated BigQuery datasets, Cloud Logging sinks
   - **18 Gemini Enterprise RPC methods** (`gemini_enterprise_user_activity`) including `DeleteAgent`, `UpdateProject`, `WriteUserEvent`, and `CoscientistRunCompletion`.
   - **OpenTelemetry GenAI Token Sink** (`discoveryengine.googleapis.com%2Fgen_ai.*`) capturing real `gen_ai.usage.input_tokens`, `output_tokens`, `reasoning_output_tokens`, and `cache_read.input_tokens`.
   - **9 Gemini Notebook for business methods** (`notebooklm_enterprise_user_activity`) including `DeleteNotebook`, `BatchCreateSources`, and `UploadSourceFile`.
+  - **Companion streams** (enabled by default; toggle with `ENABLE_API_ERRORS_SINK`, `ENABLE_CONNECTOR_ACTIVITY_SINK`, `ENABLE_AI_DEV_TOKENS_SINK`): `api_errors`, `connector_activity`, and `businessaicode.googleapis.com%2Finference_response`.
+- **Deduplication & Error Separation**: Deduplicates at-least-once Cloud Logging streaming retries by `insertId` + UTC date (`QUALIFY ROW_NUMBER()`), and exposes `is_error`, `status_code`, `status_message`, and `is_service_agent` (`@gcp-sa-*`) so failed RPCs and platform service agents are excluded from human adoption totals.
 - **Day-0 Safe Deployment**: Pre-creates partitioned placeholder tables so all views compile cleanly even before the first live log event arrives.
 - **Least-Privilege IAM**: Grants dataset-scoped `WRITER` ACL permissions to each sink's writer identity rather than project-wide BigQuery Data Editor.
 
@@ -46,6 +48,8 @@ SELECT
   ROUND(100.0 * SAFE_DIVIDE(COUNTIF(answer_state = 'SUCCEEDED'), GREATEST(COUNTIF(answer_state IS NOT NULL), 1)), 1) AS answer_success_pct
 FROM `YOUR_GCP_PROJECT_ID.ge_transformed.ge_logs`
 WHERE timestamp >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 30 DAY)
+  AND NOT is_error
+  AND NOT is_service_agent
 GROUP BY activity_date
 ORDER BY activity_date DESC;
 ```
@@ -74,6 +78,8 @@ SELECT
   COUNT(DISTINCT userIamPrincipal) AS unique_users
 FROM `YOUR_GCP_PROJECT_ID.nlm_transformed.nlm_logs`
 WHERE timestamp >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 30 DAY)
+  AND NOT is_error
+  AND NOT is_service_agent
 GROUP BY methodName
 ORDER BY events DESC;
 ```
