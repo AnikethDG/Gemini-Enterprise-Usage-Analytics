@@ -1,692 +1,416 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { format, parseISO } from 'date-fns'
 import {
-  Award,
-  Cpu,
-  Flame,
-  Layers,
-  Search,
-  Eye,
-  EyeOff,
-  X,
-  ChevronsLeft,
-  ChevronLeft,
-  ChevronRight,
-  ChevronsRight,
-  Bot,
-  MessageSquare,
-  Sparkles,
+  Search, Eye, EyeOff, X,
+  ChevronsLeft, ChevronLeft, ChevronRight, ChevronsRight,
 } from 'lucide-react'
 import KpiCard from './KpiCard.jsx'
 import EChartCard from './EChartCard.jsx'
 
-function fmtNum(n) {
-  return new Intl.NumberFormat('en-US').format(Math.round(Number(n || 0)))
-}
-
-function fmtCompact(n) {
-  const v = Number(n || 0)
-  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`
-  if (v >= 1_000) return `${(v / 1_000).toFixed(1)}K`
-  return String(Math.round(v))
-}
-
-function escapeHtml(value) {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
-}
-
-const TIER_BADGES = {
-  Champion: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400',
-  'Multi-Tool': 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400',
-  Regular: 'bg-violet-100 text-violet-700 dark:bg-violet-900/30 dark:text-violet-400',
-  Light: 'bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400',
-}
-
-const TIER_COLORS = {
-  Champion: '#10b981',
-  'Multi-Tool': '#3b82f6',
-  Regular: '#8b5cf6',
-  Light: '#f59e0b',
-}
-
-const LEADERBOARD_METRICS = [
-  { key: 'tokens', field: 'total_tokens', label: 'Most Tokens', color: '#3b82f6' },
-  { key: 'interactions', field: 'total_interactions', label: 'Most Interactions', color: '#8b5cf6' },
-  { key: 'agents', field: 'unique_agents', label: 'Unique Agents', color: '#10b981' },
-  { key: 'models', field: 'unique_models', label: 'Unique Models', color: '#f59e0b' },
-  { key: 'variety', field: 'query_variety', label: 'Query Variety', color: '#06b6d4' },
-  { key: 'active_days', field: 'active_days', label: 'Active Days', color: '#ec4899' },
+// `unit` is the singular and plural wording used when a measure is written in a sentence.
+const METRICS = [
+  { key: 'interactions', field: 'total_interactions', label: 'Events', unit: ['event', 'events'] },
+  { key: 'active_days', field: 'active_days', label: 'Active days', unit: ['active day', 'active days'] },
+  { key: 'notebooklm', field: 'nlm_interactions', label: 'NotebookLM events', unit: ['NotebookLM event', 'NotebookLM events'] },
+  { key: 'tokens', field: 'total_tokens', label: 'Attributed tokens', unit: ['attributed token', 'attributed tokens'] },
+  { key: 'agents', field: 'unique_agents', label: 'Distinct agents', unit: ['distinct agent', 'distinct agents'] },
+  { key: 'models', field: 'unique_models', label: 'Distinct models', unit: ['distinct model', 'distinct models'] },
+  { key: 'variety', field: 'query_variety', label: 'Distinct prompts', unit: ['distinct prompt', 'distinct prompts'] },
 ]
+const EMPTY = []
+const number = new Intl.NumberFormat('en-US')
+const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 })
+const oneDecimal = new Intl.NumberFormat('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+const fieldStyle = 'max-w-full min-w-0 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-sm text-zinc-900 dark:text-zinc-100 focus-visible:outline-blue-500 disabled:opacity-60'
 
-export default function UsersTab({ data, filters, setFilters, loading, mode, days, isDark }) {
-  const [selectedUser, setSelectedUser] = useState(null)
+function count(value) {
+  if (typeof value !== 'number' && !(typeof value === 'string' && value.trim())) return null
+  const n = Number(value)
+  return Number.isFinite(n) && n >= 0 ? n : null
+}
+
+function fmt(value, formatter = number) {
+  const n = count(value)
+  return n === null ? '—' : formatter.format(n)
+}
+
+function share(part, total) {
+  if (part === null || !total || part > total) return '—'
+  return `${(100 * part / total).toFixed(1)}%`
+}
+
+function dateLabel(ts) {
+  if (typeof ts !== 'string') return '—'
+  const date = parseISO(ts.slice(0, 10))
+  return Number.isNaN(date.getTime()) ? '—' : format(date, 'MMM d, yyyy')
+}
+
+// Masked email prefixes can collide, especially for automated accounts. Use the
+// same short, non-email identifier across the chart, table and detail panel.
+function accountLabel(row) {
+  const hash = row?.user_hash
+  return typeof hash === 'string' && /^[a-f0-9]{64}$/i.test(hash)
+    ? `Acct ${hash.slice(0, 6).toUpperCase()}`
+    : 'Account'
+}
+
+// Plain text only. The tooltip is drawn inside the chart canvas and is clipped
+// at its edges, so it stays at four lines or fewer to fit a chart with one row.
+// Every other figure for the account is in the table below the chart.
+function accountTooltip(row, metric) {
+  if (!row) return ''
+  const events = `Events: ${fmt(row.total_interactions)}`
+  return [
+    accountLabel(row),
+    ...(metric.key === 'interactions'
+      ? [events, `Gemini Enterprise: ${fmt(row.ge_interactions)}`, `NotebookLM: ${fmt(row.nlm_interactions)}`]
+      : [`${metric.label}${metric.key === 'active_days' ? ' (UTC)' : ''}: ${fmt(row[metric.field])}`, events]),
+  ].join('\n')
+}
+
+// Bars of equal length compare nothing, so state the tie in a sentence instead.
+// `fields` are the values drawn for each account; `listsAll` is false when the
+// chart shows only the highest-ranked accounts.
+function tieNote(rows, metric, fields, listsAll) {
+  const value = count(rows[0]?.[metric.field])
+  if (rows.length < 2 || value === null) return null
+  if (!fields.every((field) => rows.every((row) => count(row[field]) === count(rows[0][field])))) return null
+  const accounts = !listsAll ? `The top ${fmt(rows.length)} accounts each have`
+    : rows.length === 2 ? 'Both accounts have' : `All ${fmt(rows.length)} accounts have`
+  return `${accounts} ${fmt(value)} ${metric.unit[value === 1 ? 0 : 1]}. Choose another measure to compare accounts.`
+}
+
+function AccountDetail({ account, days, unmask, onClose }) {
   const [detail, setDetail] = useState(null)
-  const [detailLoading, setDetailLoading] = useState(false)
-
-  const summary = data?.summary || {}
-  const top15 = data?.top15 || []
-  const scatter = data?.scatter || []
-  const rows = data?.rows || []
-  const departments = data?.departments || []
-
-  const matchingUsers = Number(summary.matching_users || 0)
-  const page = Number(filters.page || 1)
-  const pageSize = Number(filters.page_size || 25)
-  const totalPages = Math.max(1, Math.ceil(matchingUsers / pageSize))
-
-  const activeMetric =
-    LEADERBOARD_METRICS.find((m) => m.key === filters.sort) || LEADERBOARD_METRICS[0]
+  const [error, setError] = useState(false)
+  const hash = account.user_hash
 
   useEffect(() => {
-    if (!selectedUser?.user_hash) {
-      setDetail(null)
-      return
-    }
-    let cancelled = false
-    setDetailLoading(true)
-    const qs = new URLSearchParams({
-      mode,
-      days: String(days),
-      user_hash: selectedUser.user_hash,
-      unmask: String(filters.unmask),
+    const controller = new AbortController()
+    const qs = new URLSearchParams({ mode: 'live', days: String(days), user_hash: hash, unmask: String(unmask) })
+    fetch(`/api/user-detail?${qs}`, {
+      headers: { Accept: 'application/json' }, cache: 'no-store', signal: controller.signal,
     })
-    fetch(`/api/user-detail?${qs.toString()}`, { headers: { Accept: 'application/json' } })
-      .then((r) => r.json())
+      .then((response) => {
+        if (!response.ok) throw new Error('Account details unavailable')
+        return response.json()
+      })
       .then((payload) => {
-        if (!cancelled) setDetail(payload)
+        if (payload?.mode !== 'live' || payload.user_hash !== hash || !payload.profile) {
+          throw new Error('Account details unavailable')
+        }
+        if (!controller.signal.aborted) setDetail(payload)
       })
       .catch(() => {
-        if (!cancelled) setDetail(null)
+        if (!controller.signal.aborted) setError(true)
       })
-      .finally(() => {
-        if (!cancelled) setDetailLoading(false)
-      })
-    return () => {
-      cancelled = true
+    return () => controller.abort()
+  }, [hash, days, unmask])
+
+  const profile = detail?.profile
+  const models = Array.isArray(detail?.models_used) ? detail.models_used.filter(Boolean) : EMPTY
+  const agents = Array.isArray(detail?.agents_used) ? detail.agents_used.filter(Boolean) : EMPTY
+  const prompts = Array.isArray(detail?.distinct_queries) ? detail.distinct_queries.filter(Boolean) : EMPTY
+  const measures = [
+    ['Active days (UTC)', profile?.active_days], ['Gemini Enterprise events', profile?.ge_interactions],
+    ['NotebookLM events', profile?.nlm_interactions], ['Notebooks', profile?.unique_notebooks],
+    ['Gemini Enterprise sessions', profile?.unique_sessions], ['Likes', profile?.likes], ['Dislikes', profile?.dislikes],
+    ['Input tokens', profile?.otel_input_tokens], ['Output tokens', profile?.otel_output_tokens],
+    ['Reasoning tokens', profile?.otel_reasoning_tokens], ['Cache reads (tokens)', profile?.otel_cache_tokens],
+    ['Co-Scientist tokens', profile?.coscientist_tokens],
+  ]
+
+  return (
+    <aside id="account-details" aria-label="Account details" className="paper w-full lg:w-1/3 min-w-0 p-5 space-y-4 text-sm">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h3 className="panel-heading">{accountLabel(account)}</h3>
+          {unmask && detail?.pii_masked === false && (
+            <p className="break-all text-xs mt-1">{profile?.user_display}</p>
+          )}
+          <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
+            {account.department || 'Unassigned'} · Last active {dateLabel(account.last_active_ts)} UTC
+          </p>
+        </div>
+        <button type="button" aria-label="Close account details" onClick={onClose}
+          className="p-1.5 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors">
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+      {error ? (
+        <p role="alert">Account details couldn’t load. Select the account again to retry.</p>
+      ) : !detail ? (
+        <p role="status" className="text-zinc-500 dark:text-zinc-400">Loading account details…</p>
+      ) : (
+        <>
+          <dl className="border-y border-zinc-200 dark:border-zinc-800 py-3 space-y-1.5">
+            {measures.map(([label, value]) => (
+              <div key={label} className="flex justify-between gap-3">
+                <dt className="text-zinc-600 dark:text-zinc-400">{label}</dt>
+                <dd className="tabular-nums font-medium">{fmt(value)}</dd>
+              </div>
+            ))}
+          </dl>
+          <section>
+            <h4 className="font-semibold mb-2">Events by model</h4>
+            {!models.length && <p className="text-zinc-500 dark:text-zinc-400">No named models recorded.</p>}
+            {models.map((m, i) => (
+              <div key={i} className="mb-2">
+                <div className="flex justify-between gap-2">
+                  <span className="break-all">{m.model_used || 'Not reported'}</span>
+                  <span className="tabular-nums">{fmt(m.calls)}</span>
+                </div>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                  {fmt(m.explicit_calls)} explicitly selected · {fmt(m.auto_calls)} automatic or unspecified
+                </p>
+              </div>
+            ))}
+          </section>
+          <section>
+            <h4 className="font-semibold mb-2">Events by agent</h4>
+            {!agents.length && <p className="text-zinc-500 dark:text-zinc-400">No agents recorded.</p>}
+            {agents.map((a, i) => (
+              <div key={i} className="flex justify-between gap-2 mb-1">
+                <span className="break-words min-w-0">{a.agent_name || 'Not reported'}</span>
+                <span className="tabular-nums">{fmt(a.calls)}</span>
+              </div>
+            ))}
+          </section>
+          <section>
+            <h4 className="font-semibold mb-2">Recent prompts</h4>
+            {!prompts.length && <p className="text-zinc-500 dark:text-zinc-400">No prompt text available.</p>}
+            <div className="max-h-64 overflow-y-auto space-y-3 pr-1">
+              {prompts.map((q, i) => (
+                <div key={i} className="break-words">
+                  <p>{String(q.query ?? '').replace(/[^\s@]+@[^\s@]+/g, '[email]')}</p>
+                  <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+                    {q.product} · {q.methodName} · {fmt(q.times_asked)}× · {dateLabel(q.last_ts)}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </section>
+        </>
+      )}
+    </aside>
+  )
+}
+
+export default function UsersTab({ data, filters, setFilters, loading, days, isDark }) {
+  const [selectedHash, setSelectedHash] = useState(null)
+  const [query, setQuery] = useState(filters.q ?? '')
+  const summary = data?.summary || {}
+  const top = useMemo(() => Array.isArray(data?.top15) ? data.top15.filter(Boolean) : EMPTY, [data?.top15])
+  const rows = Array.isArray(data?.rows) ? data.rows.filter(Boolean) : EMPTY
+  const departments = Array.isArray(data?.departments) ? data.departments.filter(Boolean) : EMPTY
+  const page = count(data?.page ?? filters.page) || 1
+  const pageSize = count(data?.page_size ?? filters.page_size) || 25
+  const matching = count(summary.matching_users)
+  const totalPages = Math.max(1, Math.ceil((matching ?? 0) / pageSize))
+  const selected = selectedHash && rows.find((row) => row.user_hash === selectedHash)
+  const revealed = filters.unmask === true && data?.pii_masked === false
+  const metric = METRICS.find((m) => m.key === (data?.sort_by || filters.sort)) || METRICS[0]
+  // Events are drawn as two stacked segments, one for each product.
+  const stacked = metric.key === 'interactions'
+  const total = count(summary.total_active_users)
+  const avgPrompts = count(summary.avg_query_variety)
+  const both = count(summary.cross_product_users)
+  const tokenShare = count(summary.top10_token_share_pct)
+  const tokens = count(summary.sum_all_tokens)
+  const tokenGroup = Math.ceil((total ?? 0) / 10)
+  const blue = isDark ? '#80afff' : '#2359c4'
+  const teal = isDark ? '#5fd5c8' : '#087f78'
+  const gridColor = isDark ? '#334155' : '#e2e8f0'
+  const labelColor = isDark ? '#bdcadc' : '#475569'
+
+  // The chart lists at most 15 accounts. Say "all" only when none are left out.
+  const listsAll = matching !== null ? matching <= top.length : top.length < 15
+  const chartNote = !top.length ? 'No accounts match these filters.'
+    : tieNote(top, metric, stacked ? [metric.field, 'ge_interactions', 'nlm_interactions'] : [metric.field], listsAll)
+  const chartScope = chartNote ? ''
+    : !listsAll ? `Top ${fmt(top.length)}${matching !== null ? ` of ${fmt(matching)}` : ''} matching accounts. `
+      : top.length === 1 ? '1 matching account. ' : `${fmt(top.length)} matching accounts, highest first. `
+
+  const update = (changes) => {
+    setSelectedHash(null)
+    setFilters((previous) => ({ ...previous, page: 1, ...changes }))
+  }
+
+  const ranking = useMemo(() => {
+    const end = [0, 2, 2, 0]
+    const bar = { type: 'bar', barMaxWidth: 18 }
+    // One figure at the end of each bar: the value the accounts are ranked by.
+    const endLabel = {
+      show: true, position: 'right', color: labelColor, fontSize: 11,
+      formatter: (p) => fmt(top[p.dataIndex]?.[metric.field], compact),
     }
-  }, [selectedUser, mode, days, filters.unmask])
-
-  const splitLineColor = isDark ? '#27272a' : '#e4e4e7'
-
-  // Chart 1: Interactive Top 15 Power-User Leaderboard
-  const leaderboardOption = useMemo(() => {
-    const ordered = [...top15].reverse()
     return {
       tooltip: {
-        trigger: 'axis',
-        axisPointer: { type: 'shadow' },
-        formatter: (params) => {
-          const p = params?.[0]
-          if (!p) return ''
-          const u = ordered[p.dataIndex]
-          if (!u) return ''
-          return [
-            `<strong>${escapeHtml(u.user_display)}</strong> (${escapeHtml(u.department)})`,
-            `Tier: <b>${escapeHtml(u.adoption_tier)}</b> · Score: <b>${fmtNum(u.adoption_score)}/100</b>`,
-            `Total Tokens: <b>${fmtNum(u.total_tokens)}</b>`,
-            `Interactions: <b>${fmtNum(u.total_interactions)}</b> (GE ${fmtNum(u.ge_interactions)} · NLM ${fmtNum(u.nlm_interactions)})`,
-            `Unique Models: <b>${fmtNum(u.unique_models)}</b> · Unique Agents: <b>${fmtNum(u.unique_agents)}</b>`,
-            `Distinct Questions: <b>${fmtNum(u.query_variety)}</b> · Active Days: <b>${fmtNum(u.active_days)}</b>`,
-          ].join('<br/>')
-        },
+        renderMode: 'richText', trigger: 'axis', confine: true, axisPointer: { type: 'shadow' },
+        formatter: (params) => accountTooltip(top[params?.[0]?.dataIndex], metric),
       },
-      grid: { left: 230, right: 44, top: 14, bottom: 28 },
+      grid: { left: 0, right: 52, top: 4, bottom: 6, containLabel: true },
       xAxis: {
-        type: 'value',
-        splitLine: { lineStyle: { color: splitLineColor, type: 'dashed' } },
-        axisLabel: {
-          color: isDark ? '#a1a1aa' : '#71717a',
-          fontSize: 11,
-          formatter: (v) => fmtCompact(v),
-        },
+        type: 'value', minInterval: 1, splitNumber: 4,
+        splitLine: { lineStyle: { color: gridColor } },
+        axisLabel: { color: labelColor, formatter: (v) => fmt(v, compact), hideOverlap: true },
       },
       yAxis: {
-        type: 'category',
-        data: ordered.map((u) => u.user_display),
-        axisLine: { lineStyle: { color: splitLineColor } },
-        axisLabel: { color: isDark ? '#e4e4e7' : '#27272a', fontSize: 11, fontFamily: 'JetBrains Mono' },
+        type: 'category', inverse: true, data: top.map(accountLabel),
+        axisLine: { show: false }, axisTick: { show: false },
+        axisLabel: { color: labelColor, fontSize: 11, interval: 0 },
       },
-      series: [
-        {
-          name: activeMetric.label,
-          type: 'bar',
-          barMaxWidth: 20,
-          itemStyle: { color: activeMetric.color, borderRadius: [0, 4, 4, 0] },
-          data: ordered.map((u) => Number(u[activeMetric.field] || 0)),
-        },
-      ],
+      series: stacked ? [{
+        ...bar, name: 'Gemini Enterprise', stack: 'events', itemStyle: { color: blue },
+        // Round the end of this segment only where no NotebookLM segment follows it.
+        data: top.map((row) => ({
+          value: count(row.ge_interactions) ?? 0,
+          itemStyle: { borderRadius: count(row.nlm_interactions) ? 0 : end },
+        })),
+      }, {
+        ...bar, name: 'NotebookLM', stack: 'events', itemStyle: { color: teal, borderRadius: end },
+        label: endLabel, data: top.map((row) => count(row.nlm_interactions) ?? 0),
+      }] : [{
+        ...bar, name: metric.label,
+        itemStyle: { color: metric.key === 'notebooklm' ? teal : blue, borderRadius: end },
+        label: endLabel, data: top.map((row) => count(row[metric.field])),
+      }],
     }
-  }, [top15, activeMetric, isDark, splitLineColor])
-
-  // Chart 2: User Adoption Maturity Matrix (Stickiness vs Capability Breadth, sized by Tokens)
-  const scatterOption = useMemo(() => {
-    const tiers = ['Champion', 'Multi-Tool', 'Regular', 'Light']
-    const maxTok = Math.max(1, ...scatter.map((u) => Number(u.total_tokens || 0)))
-
-    return {
-      tooltip: {
-        trigger: 'item',
-        formatter: (p) => {
-          const u = p?.data?.raw
-          if (!u) return ''
-          return [
-            `<strong>${escapeHtml(u.user_display)}</strong> (${escapeHtml(u.department)})`,
-            `Adoption Tier: <b>${escapeHtml(u.adoption_tier)}</b> (${fmtNum(u.adoption_score)}/100)`,
-            `Active Days: <b>${fmtNum(u.active_days)}</b> · Interactions: <b>${fmtNum(u.total_interactions)}</b>`,
-            `Unique Agents: <b>${fmtNum(u.unique_agents)}</b> · Unique Models: <b>${fmtNum(u.unique_models)}</b>`,
-            `Query Variety: <b>${fmtNum(u.query_variety)}</b> distinct questions`,
-            `Tokens Consumed: <b>${fmtNum(u.total_tokens)}</b>`,
-          ].join('<br/>')
-        },
-      },
-      legend: {
-        top: 0,
-        left: 0,
-        textStyle: { color: isDark ? '#a1a1aa' : '#52525b', fontSize: 12 },
-      },
-      grid: { left: 60, right: 32, top: 62, bottom: 44 },
-      xAxis: {
-        type: 'value',
-        name: 'Active Days (Stickiness)',
-        nameLocation: 'middle',
-        nameGap: 26,
-        nameTextStyle: { color: isDark ? '#a1a1aa' : '#71717a', fontSize: 11 },
-        splitLine: { lineStyle: { color: splitLineColor, type: 'dashed' } },
-        axisLabel: { color: isDark ? '#a1a1aa' : '#71717a', fontSize: 11 },
-      },
-      yAxis: {
-        type: 'value',
-        name: 'Agents + Models Breadth',
-        nameGap: 14,
-        nameTextStyle: { color: isDark ? '#a1a1aa' : '#71717a', fontSize: 11, align: 'left', padding: [0, 0, 0, -28] },
-        splitLine: { lineStyle: { color: splitLineColor, type: 'dashed' } },
-        axisLabel: { color: isDark ? '#a1a1aa' : '#71717a', fontSize: 11 },
-      },
-      series: tiers.map((t) => ({
-        name: t,
-        type: 'scatter',
-        itemStyle: { color: TIER_COLORS[t], opacity: 0.85 },
-        symbolSize: (val, params) => {
-          const tok = Number(params?.data?.raw?.total_tokens || 0)
-          return Math.max(9, Math.min(34, 9 + Math.sqrt(tok / maxTok) * 25))
-        },
-        data: scatter
-          .filter((u) => u.adoption_tier === t)
-          .map((u) => ({
-            value: [
-              Number(u.active_days || 0),
-              Number(u.unique_agents || 0) + Number(u.unique_models || 0),
-            ],
-            raw: u,
-          })),
-      })),
-    }
-  }, [scatter, isDark, splitLineColor])
-
-  const totalActive = Number(summary.total_active_users || 0)
-  const crossPct =
-    totalActive > 0 ? (Number(summary.cross_product_users || 0) / totalActive) * 100 : 0
-  const multiCapPct =
-    totalActive > 0 ? (Number(summary.multi_capability_users || 0) / totalActive) * 100 : 0
+  }, [top, metric, stacked, blue, teal, labelColor, gridColor])
 
   return (
     <div className="space-y-6">
-      {/* Row 1: User-Level Adoption KPIs */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
-        <KpiCard
-          title="AI Power Champions"
-          value={fmtNum(summary.champion_users)}
-          icon={Award}
-          accent="emerald"
-          subtitle={`${multiCapPct.toFixed(1)}% of ${fmtNum(totalActive)} users adopt 2+ agents or models · Avg score ${summary.avg_adoption_score ?? 0}/100`}
-        />
-        <KpiCard
-          title="Avg Breadth Per User"
-          value={`${Number(summary.avg_unique_agents || 0).toFixed(1)} agents`}
-          icon={Cpu}
-          accent="blue"
-          subtitle={`${Number(summary.avg_unique_models || 0).toFixed(1)} unique models · ${Number(summary.avg_query_variety || 0).toFixed(1)} distinct questions / user`}
-        />
-        <KpiCard
-          title="Top 10% Token Concentration"
-          value={`${Number(summary.top10_token_share_pct || 0).toFixed(1)}%`}
-          icon={Flame}
-          accent="amber"
-          subtitle={`${fmtCompact(summary.sum_all_tokens)} total user tokens · Guides single-user quota multipliers`}
-        />
-        <KpiCard
-          title="Cross-Product Users (GE + NLM)"
-          value={fmtNum(summary.cross_product_users)}
-          icon={Layers}
-          accent="violet"
-          subtitle={`${crossPct.toFixed(1)}% of active employees use both Gemini Enterprise and NotebookLM`}
-        />
+        <KpiCard title="Active accounts" value={fmt(total)}
+          subtitle="At least one event without an error. Includes automated accounts." />
+        <KpiCard title="Distinct prompts per account" value={fmt(avgPrompts, oneDecimal)}
+          subtitle={`${total ? `Average across ${fmt(total)} active ${total === 1 ? 'account' : 'accounts'}` : 'Average per active account'}. Prompts are counted separately for each product.`} />
+        <KpiCard title="Used both products" value={share(both, total)}
+          subtitle={total && both !== null ? `${fmt(both)} of ${fmt(total)} accounts used Gemini Enterprise and NotebookLM.` : 'Gemini Enterprise and NotebookLM in the same period.'} />
+        <KpiCard title="Token concentration"
+          value={tokens && tokenGroup && tokenShare !== null && tokenShare <= 100 ? `${tokenShare.toFixed(1)}%` : '—'}
+          subtitle={tokens && tokenGroup ? `Share of ${fmt(tokens, compact)} attributed tokens used by the top ${fmt(tokenGroup)} of ${fmt(total)} accounts.` : 'No token totals available by account.'} />
       </div>
 
-      {/* Row 2: Interactive Top-15 Leaderboard Chart (1 Chart Per Row) */}
-      <EChartCard
-        title={`Top 15 Users by ${activeMetric.label}`}
-        subtitle="Hover any bar for full model, agent, token, and prompt-variety telemetry; switch ranking metric on the right"
-        option={leaderboardOption}
-        height={400}
-        isDark={isDark}
-        rightSlot={
-          <div className="inline-flex flex-wrap items-center gap-1 bg-zinc-100 dark:bg-zinc-900 p-1 rounded-lg border border-zinc-200 dark:border-zinc-800">
-            {LEADERBOARD_METRICS.map((m) => (
-              <button
-                key={m.key}
-                type="button"
-                disabled={loading}
-                onClick={() => setFilters((f) => ({ ...f, sort: m.key, page: 1 }))}
-                className={`px-2.5 py-1 rounded-md text-xs font-medium transition-all disabled:opacity-50 ${
-                  filters.sort === m.key
-                    ? 'bg-white dark:bg-zinc-800 text-blue-600 dark:text-blue-400 shadow-sm'
-                    : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
-                }`}
-              >
-                {m.label}
-              </button>
-            ))}
-          </div>
-        }
-      />
-
-      {/* Row 3: User Adoption Maturity Matrix Scatter (1 Chart Per Row) */}
-      <EChartCard
-        title="User-Level Adoption Maturity Matrix (Stickiness vs. Multi-Agent & Multi-Model Breadth)"
-        subtitle="Bubble size = total tokens consumed · Spots AI Champions (top-right) vs. single-feature dabblers needing enablement (bottom-left)"
-        option={scatterOption}
-        height={350}
-        isDark={isDark}
-      />
-
-      {/* Row 4: Filter Toolbar (relative z-30) */}
-      <div className="relative z-30 bg-white dark:bg-[#0c0c0f] border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-sm p-4 flex flex-wrap items-center gap-3">
-        <div className="relative flex-1 min-w-[220px]">
-          <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            placeholder="Search user email or department..."
-            value={filters.q}
-            onChange={(e) => setFilters((f) => ({ ...f, q: e.target.value, page: 1 }))}
-            className="w-full pl-9 pr-3 py-2 text-sm rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-950 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
-          />
-        </div>
-
-        <select
-          aria-label="Filter by department"
-          value={filters.dept}
-          onChange={(e) => setFilters((f) => ({ ...f, dept: e.target.value, page: 1 }))}
-          className="px-3 py-2 text-sm rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-zinc-100"
-        >
-          <option value="all">All Departments</option>
-          {departments.map((d) => (
-            <option key={d} value={d}>
-              {d}
-            </option>
-          ))}
+      <div className="relative z-30 flex flex-wrap gap-3 items-center" role="group" aria-label="Filter chart and account details">
+        <form role="search" aria-label="Accounts" className="flex grow basis-60 min-w-0 gap-1.5"
+          onSubmit={(event) => { event.preventDefault(); update({ q: query.trim() }) }}>
+          <input id="account-search" type="search" aria-label="Search by email or department" placeholder="Email or department"
+            maxLength={120} autoComplete="off" value={query} disabled={loading}
+            onChange={(e) => {
+              setQuery(e.target.value)
+              if (!e.target.value && filters.q) update({ q: '' })
+            }} className={`${fieldStyle} flex-1`} />
+          <button type="submit" id="account-submit" aria-label="Search accounts" title="Search accounts"
+            className={`${fieldStyle} hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-colors`} disabled={loading}>
+            <Search className="w-4 h-4" />
+          </button>
+        </form>
+        <select id="account-department" aria-label="Department" value={filters.dept} disabled={loading}
+          onChange={(e) => update({ dept: e.target.value })} className={fieldStyle}>
+          <option value="all">All departments</option>
+          {departments.map((d) => <option key={d} value={d}>{d}</option>)}
         </select>
-
-        <select
-          aria-label="Filter by adoption tier"
-          value={filters.tier}
-          onChange={(e) => setFilters((f) => ({ ...f, tier: e.target.value, page: 1 }))}
-          className="px-3 py-2 text-sm rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-zinc-100"
-        >
-          <option value="all">All Adoption Tiers</option>
-          <option value="Champion">Champion</option>
-          <option value="Multi-Tool">Multi-Tool</option>
-          <option value="Regular">Regular</option>
-          <option value="Light">Light</option>
+        <select id="account-active-days" aria-label="Active days" value={filters.tier} disabled={loading}
+          onChange={(e) => update({ tier: e.target.value })} className={fieldStyle}>
+          <option value="all">Any number of days</option>
+          <option value="1">1 active day</option>
+          <option value="2-5">2–5 active days</option>
+          <option value="6-14">6–14 active days</option>
+          <option value="15+" disabled={days < 14}>15+ active days</option>
         </select>
-
-        <select
-          aria-label="Sort users by"
-          value={filters.sort}
-          onChange={(e) => setFilters((f) => ({ ...f, sort: e.target.value, page: 1 }))}
-          className="px-3 py-2 text-sm rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-zinc-100"
-        >
-          <option value="tokens">Sort: Most Tokens</option>
-          <option value="interactions">Sort: Most Interactions</option>
-          <option value="models">Sort: Most Unique Models</option>
-          <option value="agents">Sort: Most Unique Agents</option>
-          <option value="variety">Sort: Query Variety</option>
-          <option value="active_days">Sort: Most Active Days</option>
-          <option value="adoption_score">Sort: Adoption Score</option>
-          <option value="notebooklm">Sort: NotebookLM Usage</option>
+        <select id="account-sort" aria-label="Sort accounts by" value={filters.sort} disabled={loading}
+          onChange={(e) => update({ sort: e.target.value })} className={fieldStyle}>
+          {METRICS.map((m) => <option key={m.key} value={m.key}>Sort: {m.label}</option>)}
         </select>
-
-        <button
-          type="button"
-          disabled={loading}
-          onClick={() => setFilters((f) => ({ ...f, unmask: !f.unmask }))}
-          className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border transition-colors disabled:opacity-50 ${
-            filters.unmask
-              ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300'
-              : 'bg-zinc-50 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300'
-          }`}
-        >
-          {filters.unmask ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-          {filters.unmask ? 'Emails Revealed (Admin)' : 'PII Masked'}
+        <button type="button" id="account-emails" disabled={loading && !filters.unmask} aria-pressed={revealed}
+          onClick={() => update({ unmask: !filters.unmask, page })}
+          className={`${fieldStyle} inline-flex items-center gap-2 hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-colors`}>
+          {filters.unmask ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+          {filters.unmask ? 'Hide emails' : 'Show emails'}
         </button>
       </div>
 
-      {/* Row 5: User-Level Adoption Table + Slide-In User 360° Deep-Dive Panel */}
+      <EChartCard title={`${metric.label} by account`}
+        subtitle={`${chartScope}Filters apply to the chart and table, not the totals above.`}
+        option={ranking} height={Math.max(120, top.length * 30 + 44)} isDark={isDark}
+        rightSlot={stacked && !chartNote ? (
+          <ul id="account-chart-key" role="list" aria-label="Chart key" className="panel-note flex flex-wrap gap-x-4 gap-y-1">
+            {[['Gemini Enterprise', blue], ['NotebookLM', teal]].map(([name, color]) => (
+              <li key={name} className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                <span aria-hidden="true" className="inline-block h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: color }} />
+                {name}
+              </li>
+            ))}
+          </ul>
+        ) : undefined}
+        emptyMessage={chartNote || undefined} />
+
       <div className="flex flex-col lg:flex-row gap-4 items-start">
-        <div
-          className={`${
-            selectedUser ? 'w-full lg:w-2/3' : 'w-full'
-          } transition-all duration-300 bg-white dark:bg-[#0c0c0f] border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-sm overflow-hidden`}
-        >
-          <div className="overflow-x-auto max-h-[620px]">
-            <table className="w-full text-sm text-left">
-              <thead className="sticky top-0 z-10 bg-zinc-100 dark:bg-zinc-900 text-xs uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+        <section className="paper w-full min-w-0 lg:flex-1 overflow-hidden">
+          <div className="p-5">
+            <h3 className="panel-heading">Account activity</h3>
+            <p className="panel-note">
+              Select an account for models, agents and recent prompts. Distinct prompts are counted separately for each product.
+            </p>
+          </div>
+          <div className="overflow-auto max-h-[620px]">
+            <table className="w-full text-sm text-left tabular-nums whitespace-nowrap" aria-label="Activity by account">
+              <thead className="sticky top-0 z-10 bg-zinc-100 dark:bg-zinc-900 text-xs text-zinc-600 dark:text-zinc-400">
                 <tr>
-                  <th className="px-4 py-3">User &amp; Dept</th>
-                  <th className="px-3 py-3">Tier</th>
-                  <th className="px-3 py-3 text-right">Calls (GE/NLM)</th>
-                  <th className="px-3 py-3 text-right">Tokens</th>
-                  <th className="px-3 py-3 text-right">Models</th>
-                  <th className="px-3 py-3 text-right">Agents</th>
-                  <th className="px-3 py-3 text-right">Query Variety</th>
-                  <th className="px-4 py-3">Adoption Score</th>
+                  <th scope="col" className="px-5 py-3">Account / department</th>
+                  {['Active days', 'Events', 'Gemini Enterprise', 'NotebookLM', 'Tokens', 'Models', 'Agents', 'Distinct prompts'].map((label) => (
+                    <th key={label} scope="col" className="px-3 py-3 text-right">{label}</th>
+                  ))}
                 </tr>
               </thead>
               <tbody>
-                {rows.length === 0 ? (
-                  <tr>
-                    <td colSpan={8} className="px-5 py-10 text-center text-zinc-500 dark:text-zinc-400">
-                      No users match the selected filters.
-                    </td>
-                  </tr>
-                ) : (
-                  rows.map((u) => {
-                    const isSelected = selectedUser?.user_hash === u.user_hash
-                    const score = Number(u.adoption_score || 0)
-                    const barCls =
-                      score >= 70
-                        ? 'bg-emerald-500'
-                        : score >= 45
-                        ? 'bg-blue-500'
-                        : 'bg-amber-400'
-                    return (
-                      <tr
-                        key={u.user_hash}
-                        onClick={() => setSelectedUser(u)}
-                        className={`border-b border-zinc-100 dark:border-zinc-800/80 cursor-pointer transition-colors ${
-                          isSelected
-                            ? 'bg-blue-50 dark:bg-blue-900/40 hover:bg-blue-100 dark:hover:bg-blue-900/60'
-                            : 'hover:bg-zinc-100 dark:hover:bg-zinc-800/70'
-                        }`}
-                      >
-                        <td className="px-4 py-3">
-                          <div className="font-mono text-xs font-medium text-zinc-900 dark:text-zinc-100">
-                            {u.user_display}
-                          </div>
-                          <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                            {u.department} · {u.active_days}d active
-                          </div>
-                        </td>
-                        <td className="px-3 py-3 whitespace-nowrap">
-                          <span
-                            className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-medium ${
-                              TIER_BADGES[u.adoption_tier] || TIER_BADGES.Light
-                            }`}
-                          >
-                            {u.adoption_tier}
-                          </span>
-                        </td>
-                        <td className="px-3 py-3 text-right font-mono text-xs whitespace-nowrap">
-                          <span className="font-semibold text-zinc-900 dark:text-zinc-100">
-                            {fmtNum(u.total_interactions)}
-                          </span>
-                          <span className="text-zinc-500 dark:text-zinc-400">
-                            {' '}
-                            ({u.ge_interactions}/{u.nlm_interactions})
-                          </span>
-                        </td>
-                        <td className="px-3 py-3 text-right font-mono text-xs font-medium text-blue-600 dark:text-blue-400 whitespace-nowrap">
-                          {fmtCompact(u.total_tokens)}
-                        </td>
-                        <td className="px-3 py-3 text-right font-mono text-xs text-zinc-900 dark:text-zinc-100">
-                          {u.unique_models}
-                        </td>
-                        <td className="px-3 py-3 text-right font-mono text-xs text-zinc-900 dark:text-zinc-100">
-                          {u.unique_agents}
-                        </td>
-                        <td className="px-3 py-3 text-right font-mono text-xs text-zinc-900 dark:text-zinc-100">
-                          {u.query_variety}
-                        </td>
-                        <td className="px-4 py-3 min-w-[130px]">
-                          <div className="flex items-center gap-2">
-                            <div className="flex-1 h-2 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
-                              <div
-                                className={`h-full rounded-full ${barCls}`}
-                                style={{ width: `${Math.min(100, score)}%` }}
-                              />
-                            </div>
-                            <span className="text-xs font-mono text-zinc-700 dark:text-zinc-300 w-7 text-right">
-                              {score}
-                            </span>
-                          </div>
-                        </td>
-                      </tr>
-                    )
-                  })
-                )}
+                {!rows.length ? (
+                  <tr><td colSpan={9} className="px-5 py-10 text-center text-zinc-500 dark:text-zinc-400">No matching accounts.</td></tr>
+                ) : rows.map((row, index) => {
+                  const isSelected = selected === row
+                  const canOpen = !loading && /^[a-f0-9]{64}$/i.test(row.user_hash ?? '')
+                  return (
+                    <tr key={row.user_hash || index} onClick={() => canOpen && setSelectedHash(isSelected ? null : row.user_hash)}
+                      className={`border-b border-zinc-100 dark:border-zinc-800 transition-colors ${canOpen ? 'cursor-pointer' : ''} ${isSelected ? 'bg-blue-50 dark:bg-blue-900/40' : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/70'}`}>
+                      <td className="px-5 py-3">
+                        <button type="button" disabled={!canOpen} aria-expanded={isSelected} aria-controls={isSelected ? 'account-details' : undefined}
+                          className="font-medium text-[#2359c4] dark:text-[#80afff] hover:underline disabled:opacity-60">
+                          {accountLabel(row)}
+                        </button>
+                        {revealed && (
+                          <div className="text-xs mt-0.5">{row.user_display}</div>
+                        )}
+                        <div className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">{row.department || 'Unassigned'}</div>
+                      </td>
+                      {['active_days', 'total_interactions', 'ge_interactions', 'nlm_interactions', 'total_tokens', 'unique_models', 'unique_agents', 'query_variety'].map((field) => (
+                        <td key={field} className={`px-3 py-3 text-right ${field === metric.field ? 'font-semibold' : ''}`}>{fmt(row[field])}</td>
+                      ))}
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           </div>
-
-          {/* Icon-Only Pagination */}
-          <div className="px-4 py-3 border-t border-zinc-200 dark:border-zinc-800 flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400">
-            <span>
-              Page <strong className="font-mono text-zinc-900 dark:text-zinc-100">{page}</strong> of{' '}
-              <strong className="font-mono text-zinc-900 dark:text-zinc-100">{totalPages}</strong> (
-              {fmtNum(matchingUsers)} users · click any row for User 360° drill-down)
-            </span>
+          <div className="px-5 py-3 flex flex-wrap gap-3 items-center justify-between text-xs text-zinc-500 dark:text-zinc-400">
+            <span>Page {fmt(page)} of {fmt(totalPages)} · {fmt(matching)} matching accounts</span>
             <div className="flex items-center gap-1">
-              <button
-                type="button"
-                aria-label="First page"
-                disabled={page <= 1 || loading}
-                onClick={() => setFilters((f) => ({ ...f, page: 1 }))}
-                className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-              >
-                <ChevronsLeft className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                aria-label="Previous page"
-                disabled={page <= 1 || loading}
-                onClick={() => setFilters((f) => ({ ...f, page: Math.max(1, f.page - 1) }))}
-                className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                aria-label="Next page"
-                disabled={page >= totalPages || loading}
-                onClick={() => setFilters((f) => ({ ...f, page: Math.min(totalPages, f.page + 1) }))}
-                className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-              >
-                <ChevronRight className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                aria-label="Last page"
-                disabled={page >= totalPages || loading}
-                onClick={() => setFilters((f) => ({ ...f, page: totalPages }))}
-                className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-              >
-                <ChevronsRight className="w-4 h-4" />
-              </button>
+              {[
+                ['First page', ChevronsLeft, 1, page <= 1], ['Previous page', ChevronLeft, page - 1, page <= 1],
+                ['Next page', ChevronRight, page + 1, page >= totalPages], ['Last page', ChevronsRight, totalPages, page >= totalPages],
+              ].map(([label, Icon, target, disabled]) => (
+                <button key={label} type="button" aria-label={label} disabled={disabled || loading}
+                  onClick={() => update({ page: target })}
+                  className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
+                  <Icon className="w-4 h-4" />
+                </button>
+              ))}
             </div>
           </div>
-        </div>
-
-        {/* Slide-In User 360° Profile Deep-Dive Panel */}
-        {selectedUser && (
-          <aside className="w-full lg:w-1/3 bg-white dark:bg-[#0c0c0f] border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-sm p-5 space-y-4">
-            <div className="flex items-start justify-between gap-2 border-b border-zinc-200 dark:border-zinc-800 pb-3">
-              <div>
-                <span className="text-[11px] font-mono uppercase tracking-wider text-blue-600 dark:text-blue-400">
-                  User 360° Adoption Profile
-                </span>
-                <h4 className="text-sm font-mono font-semibold text-zinc-950 dark:text-zinc-50 mt-0.5 break-all">
-                  {detail?.profile?.user_display || selectedUser.user_display}
-                </h4>
-                <div className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                  {selectedUser.department} · {selectedUser.adoption_tier} ({selectedUser.adoption_score}/100)
-                </div>
-              </div>
-              <button
-                type="button"
-                aria-label="Close user profile panel"
-                onClick={() => setSelectedUser(null)}
-                className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {detailLoading ? (
-              <div className="space-y-3">
-                <div className="h-16 rounded-lg animate-pulse bg-zinc-200 dark:bg-zinc-900" />
-                <div className="h-24 rounded-lg animate-pulse bg-zinc-200 dark:bg-zinc-900" />
-                <div className="h-32 rounded-lg animate-pulse bg-zinc-200 dark:bg-zinc-900" />
-              </div>
-            ) : (
-              <>
-                <div className="grid grid-cols-2 gap-2.5 text-xs">
-                  <div className="p-3 rounded-md bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800">
-                    <div className="text-zinc-500 dark:text-zinc-400">Input / Output Tokens</div>
-                    <div className="font-mono font-semibold text-blue-600 dark:text-blue-400 mt-0.5">
-                      {fmtCompact(detail?.profile?.otel_input_tokens)} / {fmtCompact(detail?.profile?.otel_output_tokens)}
-                    </div>
-                  </div>
-                  <div className="p-3 rounded-md bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800">
-                    <div className="text-zinc-500 dark:text-zinc-400">Cache / Co-Scientist</div>
-                    <div className="font-mono font-semibold text-emerald-600 dark:text-emerald-400 mt-0.5">
-                      {fmtCompact(detail?.profile?.otel_cache_tokens)} / {fmtCompact(detail?.profile?.coscientist_tokens)}
-                    </div>
-                  </div>
-                  <div className="p-3 rounded-md bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800">
-                    <div className="text-zinc-500 dark:text-zinc-400">GE / NotebookLM Calls</div>
-                    <div className="font-mono text-zinc-900 dark:text-zinc-100 mt-0.5">
-                      {fmtNum(detail?.profile?.ge_interactions)} / {fmtNum(detail?.profile?.nlm_interactions)} ({detail?.profile?.unique_notebooks || 0} nbs)
-                    </div>
-                  </div>
-                  <div className="p-3 rounded-md bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800">
-                    <div className="text-zinc-500 dark:text-zinc-400">Feedback / Sessions</div>
-                    <div className="font-mono text-zinc-900 dark:text-zinc-100 mt-0.5">
-                      +{detail?.profile?.likes || 0} / -{detail?.profile?.dislikes || 0} · {detail?.profile?.unique_sessions || 0} sess
-                    </div>
-                  </div>
-                </div>
-
-                {/* Models Used */}
-                <div className="p-3 rounded-md bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800">
-                  <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-2">
-                    <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-                    Models Invoked ({detail?.models_used?.length || 0})
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {(detail?.models_used || []).length === 0 ? (
-                      <span className="text-xs text-zinc-500">No model calls recorded.</span>
-                    ) : (
-                      detail.models_used.map((m, idx) => (
-                        <span
-                          key={`${idx}-${m.model_used}`}
-                          title={`${m.auto_calls || 0} auto-routed · ${m.explicit_calls || 0} explicit`}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-mono bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200"
-                        >
-                          {m.model_used}
-                          <span className="text-zinc-400">×{m.calls}</span>
-                          {Number(m.explicit_calls || 0) > 0 && (
-                            <span className="text-[10px] text-amber-600 dark:text-amber-400">
-                              ({m.explicit_calls} pinned)
-                            </span>
-                          )}
-                        </span>
-                      ))
-                    )}
-                  </div>
-                </div>
-
-                {/* Unique Agents Used */}
-                <div className="p-3 rounded-md bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800">
-                  <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-2">
-                    <Bot className="w-3.5 h-3.5 text-emerald-500" />
-                    Unique Agents Used ({detail?.agents_used?.length || 0})
-                  </div>
-                  <div className="space-y-1.5">
-                    {(detail?.agents_used || []).length === 0 ? (
-                      <span className="text-xs text-zinc-500">No agent invocations recorded.</span>
-                    ) : (
-                      detail.agents_used.map((a, idx) => (
-                        <div
-                          key={`${idx}-${a.agent_name}`}
-                          className="flex items-center justify-between text-xs"
-                        >
-                          <span className="text-zinc-800 dark:text-zinc-200 truncate pr-2">
-                            {a.agent_name}
-                          </span>
-                          <span className="font-mono text-zinc-500 dark:text-zinc-400 shrink-0">
-                            {a.calls} calls
-                          </span>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-
-                {/* Variety of Questions Asked */}
-                <div className="p-3 rounded-md bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800">
-                  <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-2">
-                    <MessageSquare className="w-3.5 h-3.5 text-blue-500" />
-                    Recent Distinct Questions ({detail?.distinct_queries?.length || 0})
-                  </div>
-                  <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-                    {(detail?.distinct_queries || []).length === 0 ? (
-                      <span className="text-xs text-zinc-500">No prompt text recorded.</span>
-                    ) : (
-                      detail.distinct_queries.map((q, idx) => {
-                        let dt = ''
-                        try {
-                          dt = q.last_ts ? format(parseISO(q.last_ts), 'MMM dd') : ''
-                        } catch {}
-                        return (
-                          <div
-                            key={`${idx}-${q.query}`}
-                            className="p-2 rounded bg-white dark:bg-zinc-950/60 border border-zinc-200/80 dark:border-zinc-800 text-xs"
-                          >
-                            <div className="text-zinc-800 dark:text-zinc-200 leading-snug">
-                              {q.query}
-                            </div>
-                            <div className="mt-1 flex items-center justify-between text-[10px] font-mono text-zinc-500">
-                              <span>
-                                {q.product} · {q.methodName}
-                              </span>
-                              <span>
-                                {q.times_asked}× · {dt}
-                              </span>
-                            </div>
-                          </div>
-                        )
-                      })
-                    )}
-                  </div>
-                </div>
-              </>
-            )}
-          </aside>
+        </section>
+        {selected && (
+          <AccountDetail key={`${selectedHash}-${days}-${revealed}`} account={selected} days={days}
+            unmask={revealed} onClose={() => setSelectedHash(null)} />
         )}
       </div>
     </div>

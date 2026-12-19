@@ -1,10 +1,5 @@
 import React, { useState } from 'react'
-import { format, parseISO } from 'date-fns'
 import {
-  ShieldAlert,
-  KeyRound,
-  Bot,
-  FileUp,
   Search,
   Eye,
   EyeOff,
@@ -16,322 +11,365 @@ import {
 } from 'lucide-react'
 import KpiCard from './KpiCard.jsx'
 
-function fmtNum(n) {
-  return new Intl.NumberFormat('en-US').format(Math.round(Number(n || 0)))
+const countFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 })
+const fmtNum = (n) => n == null ? '—' : countFormat.format(n)
+const maskEmails = (text) => String(text ?? '').replace(/\S+/g, (word) => word.includes('@') ? '[email hidden]' : word)
+
+const categories = new Map([
+  ['SAFETY_OVERRIDE', 'Safety flags'],
+  ['MODEL_ARMOR_DISPUTE', 'Model Armor disputes'],
+  ['API_ERROR', 'API errors'],
+  ['ADMIN_CHANGE', 'Admin events'],
+  ['AGENT_LIFECYCLE', 'Agent changes'],
+  ['FILE_INGESTION', 'File activity'],
+  ['ANSWER_SKIPPED', 'Skipped answers'],
+  ['FEEDBACK', 'User events and feedback'],
+])
+
+const eventTime = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
+})
+
+function dateLabel(timestamp) {
+  const date = Date.parse(timestamp)
+  return Number.isFinite(date) ? eventTime.format(date) : '—'
 }
 
-const CATEGORY_BADGES = {
-  SAFETY_OVERRIDE: 'bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400',
-  ADMIN_CHANGE: 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400',
-  AGENT_LIFECYCLE: 'bg-violet-100 text-violet-700 dark:bg-violet-900/30 dark:text-violet-400',
-  FILE_INGESTION: 'bg-cyan-100 text-cyan-700 dark:bg-cyan-900/30 dark:text-cyan-400',
-  ANSWER_SKIPPED: 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400',
-  FEEDBACK: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400',
-  INTERACTION: 'bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300',
+function EventDetails({ row, account, onClose }) {
+  const isNotebook = row.product === 'nlm'
+  const status = row.is_error ? `Error (code ${row.status_code ?? '—'})` : row.severity || '—'
+  const details = [
+    ['Product', isNotebook ? 'NotebookLM Enterprise' : 'Gemini Enterprise'],
+    ['Log status', status],
+    ['Model', row.model_used],
+    ['Agent', row.agent_name],
+    ['References', row.grounding_reference_count],
+    ['Answer status', row.answer_state],
+  ]
+  const notes = [
+    ['Prompt', row.userQuery],
+    ['Response excerpt', row.serviceTextReply],
+    [`Status message (code ${row.status_code ?? '—'})`, row.status_message],
+    ['Feedback', [row.feedback_type, row.feedback_source].filter(Boolean).join(' · ')],
+    ['Feedback reasons', row.feedback_reasons],
+    ['Feedback comment', row.feedback_comment],
+    [isNotebook ? 'Empty answer reason' : 'Skip reasons', row.skipped_reasons],
+    ['Model Armor dispute', row.model_armor_dispute_label],
+  ]
+
+  return (
+    <aside id="event-details" aria-labelledby="event-detail-title" className="order-first lg:order-last w-full lg:w-1/3 min-w-0 p-5 border-b lg:border-b-0 lg:border-l border-zinc-200 dark:border-zinc-800 space-y-4 [overflow-wrap:anywhere]">
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <p className="text-xs text-zinc-600 dark:text-zinc-400">{dateLabel(row.timestamp)} UTC</p>
+          <h4 id="event-detail-title" className="text-base font-semibold text-zinc-950 dark:text-zinc-50 mt-1">
+            {maskEmails(row.methodName) || 'Event details'}
+          </h4>
+        </div>
+        <button
+          type="button"
+          aria-label="Close details panel"
+          onClick={onClose}
+          className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      <dl className="grid grid-cols-2 gap-3 text-xs">
+        <div className="col-span-2">
+          <dt className="text-zinc-600 dark:text-zinc-400">
+            Account{row.is_service_agent ? ' (Google-managed service agent)' : ''}
+          </dt>
+          <dd className="font-mono mt-1">{account}</dd>
+        </div>
+        {details.map(([label, value]) => (
+          <div key={label}>
+            <dt className="text-zinc-600 dark:text-zinc-400">{label}</dt>
+            <dd className="mt-1 font-medium">{maskEmails(value) || '—'}</dd>
+          </div>
+        ))}
+      </dl>
+
+      {notes.map(([label, value]) => value ? (
+        <div key={label} className="pt-3 border-t border-zinc-200 dark:border-zinc-800">
+          <div className="text-xs text-zinc-600 dark:text-zinc-400 mb-1">{label}</div>
+          <p className="text-sm text-zinc-900 dark:text-zinc-100 leading-relaxed whitespace-pre-wrap">{maskEmails(value)}</p>
+        </div>
+      ) : null)}
+
+      <div className="pt-3 border-t border-zinc-200 dark:border-zinc-800 text-xs font-mono space-y-1.5 text-zinc-600 dark:text-zinc-400">
+        <div>Category: {maskEmails(row.governance_category) || '—'}</div>
+        {isNotebook ? (
+          <div>Notebook ID: {maskEmails(row.session_id) || '—'}</div>
+        ) : (
+          <>
+            <div>Engine: {maskEmails(row.engine_id) || '—'}</div>
+            <div>Session: {maskEmails(row.session_id) || '—'}</div>
+          </>
+        )}
+        <div>Attribution: {maskEmails(row.serviceAttributionToken) || '—'}</div>
+        {row.agent_spiffe_id && <div>SPIFFE ID: {maskEmails(row.agent_spiffe_id)}</div>}
+        {row.ignore_jailbreaking_flag && <div>ignore_jailbreaking_flag: true</div>}
+        {row.ignore_adversarial_flag && <div>ignore_adversarial_flag: true</div>}
+        {Number(row.coscientist_tokens) > 0 && <div>Co-Scientist tokens: {fmtNum(row.coscientist_tokens)}</div>}
+      </div>
+    </aside>
+  )
 }
 
 export default function AuditTab({ data, filters, setFilters, loading }) {
-  const [selectedRow, setSelectedRow] = useState(null)
+  const [selectedKey, setSelectedKey] = useState(null)
+  const [searchText, setSearchText] = useState(filters.q || '')
   const summary = data?.summary || {}
   const rows = data?.rows || []
   const totalMatching = Number(summary.total_matching || 0)
   const page = Number(filters.page || 1)
   const pageSize = Number(filters.page_size || 25)
   const totalPages = Math.max(1, Math.ceil(totalMatching / pageSize))
+  const lastPage = Math.min(totalPages, 500) // The audit API accepts page numbers up to 500.
+  const rowKey = (row, idx) => `${page}-${idx}-${row.timestamp}-${row.methodName}`
+  const selectedRow = !loading && rows.find((row, idx) => rowKey(row, idx) === selectedKey)
+
+  React.useEffect(() => {
+    if (!selectedKey) return
+    const close = event => { if (event.key === 'Escape') setSelectedKey(null) }
+    document.addEventListener('keydown', close)
+    return () => document.removeEventListener('keydown', close)
+  }, [selectedKey])
+
+  // Never show the previous unmasked account while a masked response is pending.
+  const accountLabel = (row) => {
+    if (data?.pii_masked === true && row.userIamPrincipal?.includes('@')) {
+      return row.is_service_agent ? 'Platform agent' : row.userIamPrincipal.endsWith('gserviceaccount.com') ? 'Service account' : 'User account'
+    }
+    if (data?.pii_masked === true || (filters.unmask && data?.pii_masked === false)) {
+      return row.userIamPrincipal === '<elided>' ? 'Withheld' : row.userIamPrincipal || '—'
+    }
+    return 'Hidden'
+  }
+
+  const updateFilters = (changes) => {
+    setSelectedKey(null)
+    setFilters((previous) => ({ ...previous, page: 1, ...changes }))
+  }
+  const filtered = filters.q || filters.product !== 'all' || filters.category !== 'all' || filters.method
 
   return (
     <div className="space-y-6">
-      {/* CISO Governance KPIs */}
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
         <KpiCard
-          title="Safety / Jailbreak Flags"
-          value={fmtNum(summary.safety_events)}
-          icon={ShieldAlert}
-          accent="rose"
-          subtitle="Tracks ignore_jail_breaking_query & adversarial blocks"
-        />
-        <KpiCard
-          title="Admin & IAM Changes"
+          title="Admin events"
           value={fmtNum(summary.admin_changes)}
-          icon={KeyRound}
-          accent="amber"
-          subtitle="SetIamPolicy, UpdateEngine, UpdateDataConnector, ShareNotebook"
+          subtitle="Access and configuration changes, notebook shares and deletions"
         />
         <KpiCard
-          title="Agent Lifecycle Events"
+          title="Agent changes"
           value={fmtNum(summary.agent_lifecycle_events)}
-          icon={Bot}
-          accent="violet"
-          subtitle="CreateAgent, UpdateAgent, DeleteAgent audit trail"
+          subtitle="Requests to create, update or delete agents"
         />
         <KpiCard
-          title="Session & Source Uploads"
+          title="File activity"
           value={fmtNum(summary.file_uploads)}
-          icon={FileUp}
-          accent="blue"
-          subtitle="AddContextFile, UploadSessionFile, UploadSourceFile"
+          subtitle="Context files, uploads and batch imports"
+        />
+        <KpiCard
+          title="API errors"
+          value={fmtNum(summary.api_errors)}
+          subtitle="Calls classified as errors, excluded from usage totals"
+        />
+        <KpiCard
+          title="Safety flags"
+          value={fmtNum(summary.safety_events)}
+          subtitle="Requests with jailbreak or adversarial filtering flags"
         />
       </div>
 
-      {/* Filter Toolbar (relative z-30 ensures dropdowns stack above sticky headers) */}
-      <div className="relative z-30 bg-white dark:bg-[#0c0c0f] border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-sm p-4 flex flex-wrap items-center gap-3">
-        <div className="relative flex-1 min-w-[220px]">
-          <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            placeholder="Filter prompts, RPC methods, or agent names..."
-            value={filters.q}
-            onChange={(e) => setFilters((f) => ({ ...f, q: e.target.value, page: 1 }))}
-            className="w-full pl-9 pr-3 py-2 text-sm rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-950 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
-          />
+      <section
+        aria-labelledby="audit-table-title"
+        aria-busy={loading}
+        className="paper !p-0 overflow-hidden"
+      >
+        <div className="p-[var(--space)] space-y-4 border-b border-[var(--rule)]">
+          <div>
+            <h3 id="audit-table-title" className="panel-heading" aria-live="polite">
+              {loading ? 'Updating audit events…' : `${fmtNum(totalMatching)} matching audit ${totalMatching === 1 ? 'event' : 'events'}`}
+            </h3>
+            <p className="panel-note">
+              Each event has one category. Select a row to review available request and response details.
+            </p>
+          </div>
+          <div className="relative z-30 flex flex-wrap items-center gap-3">
+            <form
+              role="search"
+              className="flex items-center gap-2 flex-1 min-w-[min(100%,280px)]"
+              onSubmit={(event) => {
+                event.preventDefault()
+                if (!loading && searchText.trim() !== filters.q) updateFilters({ q: searchText.trim() })
+              }}
+            >
+              <input
+                type="search"
+                aria-label="Search prompts, methods, agents, feedback and status messages"
+                placeholder="Search prompts, methods or agents"
+                maxLength={120}
+                value={searchText}
+                disabled={loading}
+                onChange={(e) => setSearchText(e.target.value)}
+                className="flex-1 min-w-0 px-3 py-2 text-sm rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-950 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+              />
+              <button
+                type="submit"
+                disabled={loading || searchText.trim() === filters.q}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium bg-[#2359c4] hover:bg-blue-800 text-white disabled:opacity-60 transition-colors"
+              >
+                <Search className="w-4 h-4" />
+                Search
+              </button>
+            </form>
+            <select
+              aria-label="Filter by product"
+              value={filters.product}
+              disabled={loading}
+              onChange={(e) => updateFilters({ product: e.target.value })}
+              className="w-full sm:w-auto px-3 py-2 text-sm rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-zinc-100 disabled:opacity-60"
+            >
+              <option value="all">All products</option>
+              <option value="ge">Gemini Enterprise</option>
+              <option value="nlm">NotebookLM Enterprise</option>
+            </select>
+            <select
+              aria-label="Filter by governance category"
+              value={filters.category}
+              disabled={loading}
+              onChange={(e) => updateFilters({ category: e.target.value })}
+              className="w-full sm:w-auto px-3 py-2 text-sm rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-zinc-100 disabled:opacity-60"
+            >
+              <option value="all">All categories</option>
+              {Array.from(categories, ([key, label]) => <option key={key} value={key}>{label}</option>)}
+            </select>
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => updateFilters({ unmask: !filters.unmask, page })}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium border transition-colors disabled:opacity-50 ${
+                filters.unmask
+                  ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300'
+                  : 'bg-zinc-50 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+              }`}
+            >
+              {filters.unmask ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              {filters.unmask ? 'Mask accounts' : 'Reveal accounts'}
+            </button>
+            {filtered && (
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => {
+                  setSearchText('')
+                  updateFilters({ product: 'all', category: 'all', method: '', q: '' })
+                }}
+                className="text-sm text-[#2359c4] dark:text-blue-300 hover:underline disabled:opacity-50"
+              >
+                Clear filters
+              </button>
+            )}
+          </div>
         </div>
 
-        <select
-          aria-label="Filter by product"
-          value={filters.product}
-          onChange={(e) => setFilters((f) => ({ ...f, product: e.target.value, page: 1 }))}
-          className="px-3 py-2 text-sm rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-zinc-100"
-        >
-          <option value="all">All Products</option>
-          <option value="ge">Gemini Enterprise</option>
-          <option value="nlm">NotebookLM Enterprise</option>
-        </select>
-
-        <select
-          aria-label="Filter by governance category"
-          value={filters.category}
-          onChange={(e) => setFilters((f) => ({ ...f, category: e.target.value, page: 1 }))}
-          className="px-3 py-2 text-sm rounded-lg bg-zinc-50 dark:bg-[#09090b] border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-zinc-100"
-        >
-          <option value="all">All Categories</option>
-          <option value="SAFETY_OVERRIDE">Safety / Jailbreak Flags</option>
-          <option value="ADMIN_CHANGE">Admin &amp; IAM Changes</option>
-          <option value="AGENT_LIFECYCLE">Agent Lifecycle</option>
-          <option value="FILE_INGESTION">File Uploads</option>
-          <option value="ANSWER_SKIPPED">Skipped Answers</option>
-          <option value="FEEDBACK">User Feedback</option>
-        </select>
-
-        <button
-          type="button"
-          disabled={loading}
-          onClick={() => setFilters((f) => ({ ...f, unmask: !f.unmask }))}
-          className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border transition-colors disabled:opacity-50 ${
-            filters.unmask
-              ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300'
-              : 'bg-zinc-50 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300'
-          }`}
-        >
-          {filters.unmask ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-          {filters.unmask ? 'PII Unmasked (Admin)' : 'PII Masked'}
-        </button>
-      </div>
-
-      {/* Main Split: Forensic Table + Conditional Slide-In Inspection Panel */}
-      <div className="flex flex-col lg:flex-row gap-4 items-start">
-        <div
-          className={`${
-            selectedRow ? 'w-full lg:w-2/3' : 'w-full'
-          } transition-all duration-300 bg-white dark:bg-[#0c0c0f] border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-sm overflow-hidden`}
-        >
-          <div className="overflow-x-auto max-h-[600px]">
-            <table className="w-full text-sm text-left">
-              <thead className="sticky top-0 z-10 bg-zinc-100 dark:bg-zinc-900 text-xs uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-                <tr>
-                  <th className="px-4 py-3">Timestamp</th>
-                  <th className="px-4 py-3">Category</th>
-                  <th className="px-4 py-3">Method</th>
-                  <th className="px-4 py-3">Principal</th>
-                  <th className="px-4 py-3">Prompt / Event</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.length === 0 ? (
+        <div className="flex flex-col lg:flex-row">
+          <div className={`${selectedRow ? 'w-full lg:w-2/3' : 'w-full'} min-w-0 transition-all duration-300`}>
+            <div className="overflow-auto max-h-[600px]">
+              <table aria-labelledby="audit-table-title" className="w-full text-sm text-left">
+                <thead className="sticky top-0 z-10 bg-zinc-100 dark:bg-zinc-900 text-xs text-zinc-600 dark:text-zinc-400 whitespace-nowrap">
                   <tr>
-                    <td colSpan={5} className="px-5 py-10 text-center text-zinc-500 dark:text-zinc-400">
-                      No audit records match the active filter criteria.
-                    </td>
+                    <th className="px-4 py-3">Time (UTC)</th>
+                    <th className="px-4 py-3">Category</th>
+                    <th className="px-4 py-3">Method</th>
+                    <th className="px-4 py-3">Account</th>
+                    <th className="px-4 py-3">Prompt or event</th>
                   </tr>
-                ) : (
-                  rows.map((r, idx) => {
-                    const isSelected = selectedRow === r
-                    const badgeCls =
-                      CATEGORY_BADGES[r.governance_category] || CATEGORY_BADGES.INTERACTION
-                    let formattedDate = r.timestamp || '—'
-                    try {
-                      formattedDate = format(parseISO(r.timestamp), 'MMM dd, yyyy HH:mm')
-                    } catch {
-                      // keep raw
-                    }
+                </thead>
+                <tbody>
+                  {rows.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="px-5 py-10 text-center text-zinc-500 dark:text-zinc-400">
+                        {loading ? 'Loading events…' : page > 1 ? 'No events on this page. Return to the first page.' : filtered ? 'No matching events. Clear the filters or try a longer date range.' : 'No audit events recorded. Try a longer date range.'}
+                      </td>
+                    </tr>
+                  ) : rows.map((row, idx) => {
+                    const key = rowKey(row, idx)
+                    const isSelected = selectedRow === row
+                    const date = dateLabel(row.timestamp)
                     return (
                       <tr
-                        key={`${idx}-${r.timestamp}-${r.methodName}`}
-                        onClick={() => setSelectedRow(r)}
+                        key={key}
+                        onClick={() => { if (!loading) setSelectedKey(isSelected ? null : key) }}
                         className={`border-b border-zinc-100 dark:border-zinc-800/80 cursor-pointer transition-colors ${
-                          isSelected
-                            ? 'bg-blue-50 dark:bg-blue-900/40 hover:bg-blue-100 dark:hover:bg-blue-900/60'
-                            : 'hover:bg-zinc-100 dark:hover:bg-zinc-800/70'
+                          isSelected ? 'bg-blue-50 dark:bg-blue-900/40' : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/70'
                         }`}
                       >
-                        <td className="px-4 py-3 font-mono text-xs whitespace-nowrap text-zinc-600 dark:text-zinc-400">
-                          {formattedDate}
-                        </td>
                         <td className="px-4 py-3 whitespace-nowrap">
-                          <span className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-medium ${badgeCls}`}>
-                            {r.governance_category}
-                          </span>
+                          <button
+                            type="button"
+                            disabled={loading}
+                            aria-expanded={isSelected}
+                            aria-controls={isSelected ? 'event-details' : undefined}
+                            aria-label={`Event details for ${maskEmails(row.methodName)} at ${date}`}
+                            className="tabular-nums text-xs text-[#2359c4] dark:text-blue-300 hover:underline"
+                          >
+                            {date}
+                          </button>
+                        </td>
+                        <td className="px-4 py-3 text-xs whitespace-nowrap">
+                          {categories.get(row.governance_category) || 'Interaction'}
                         </td>
                         <td className="px-4 py-3 font-mono text-xs text-zinc-900 dark:text-zinc-100 whitespace-nowrap">
-                          {r.methodName}
+                          {maskEmails(row.methodName)}
                         </td>
-                        <td className="px-4 py-3 font-mono text-xs text-zinc-600 dark:text-zinc-300 whitespace-nowrap">
-                          {r.userIamPrincipal}
+                        <td className="px-4 py-3 font-mono text-xs text-zinc-600 dark:text-zinc-300 max-w-[220px] truncate">
+                          {accountLabel(row)}
                         </td>
                         <td className="px-4 py-3 text-zinc-800 dark:text-zinc-200 max-w-xs truncate">
-                          {r.userQuery || r.feedback_comment || r.agent_name || '—'}
+                          {maskEmails(row.userQuery || row.feedback_comment || row.status_message || row.agent_name) || '—'}
                         </td>
                       </tr>
                     )
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
+                  })}
+                </tbody>
+              </table>
+            </div>
 
-          {/* Icon-Only Pagination Controls */}
-          <div className="px-4 py-3 border-t border-zinc-200 dark:border-zinc-800 flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400">
-            <span>
-              Showing page <strong className="font-mono text-zinc-900 dark:text-zinc-100">{page}</strong> of{' '}
-              <strong className="font-mono text-zinc-900 dark:text-zinc-100">{totalPages}</strong> ({fmtNum(totalMatching)} records)
-            </span>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                aria-label="First page"
-                disabled={page <= 1 || loading}
-                onClick={() => setFilters((f) => ({ ...f, page: 1 }))}
-                className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-              >
-                <ChevronsLeft className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                aria-label="Previous page"
-                disabled={page <= 1 || loading}
-                onClick={() => setFilters((f) => ({ ...f, page: Math.max(1, f.page - 1) }))}
-                className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                aria-label="Next page"
-                disabled={page >= totalPages || loading}
-                onClick={() => setFilters((f) => ({ ...f, page: Math.min(totalPages, f.page + 1) }))}
-                className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-              >
-                <ChevronRight className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                aria-label="Last page"
-                disabled={page >= totalPages || loading}
-                onClick={() => setFilters((f) => ({ ...f, page: totalPages }))}
-                className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-              >
-                <ChevronsRight className="w-4 h-4" />
-              </button>
+            <div className="px-4 py-3 border-t border-zinc-200 dark:border-zinc-800 flex flex-wrap gap-3 items-center justify-between text-xs text-zinc-600 dark:text-zinc-400">
+              <span>
+                Page {fmtNum(page)} of {fmtNum(lastPage)}
+                {totalPages > lastPage ? ' · Narrow the filters to see more results.' : ''}
+              </span>
+              <div className="flex items-center gap-1">
+                {[
+                  ['First page', ChevronsLeft, 1],
+                  ['Previous page', ChevronLeft, page - 1],
+                  ['Next page', ChevronRight, page + 1],
+                  ['Last page', ChevronsRight, lastPage],
+                ].map(([label, Icon, target]) => (
+                  <button
+                    key={label}
+                    type="button"
+                    aria-label={label}
+                    disabled={loading || target < 1 || target > lastPage || target === page}
+                    onClick={() => updateFilters({ page: target })}
+                    className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                  >
+                    <Icon className="w-4 h-4" />
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
+
+          {selectedRow && <EventDetails row={selectedRow} account={accountLabel(selectedRow)} onClose={() => setSelectedKey(null)} />}
         </div>
-
-        {/* Forensic Inspection Side Panel */}
-        {selectedRow && (
-          <aside className="w-full lg:w-1/3 bg-white dark:bg-[#0c0c0f] border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-sm p-5 space-y-4">
-            <div className="flex items-start justify-between gap-2 border-b border-zinc-200 dark:border-zinc-800 pb-3">
-              <div>
-                <span className="text-[11px] font-mono uppercase tracking-wider text-blue-600 dark:text-blue-400">
-                  Forensic Audit Record
-                </span>
-                <h4 className="text-base font-semibold text-zinc-950 dark:text-zinc-50 mt-0.5">
-                  {selectedRow.methodName}
-                </h4>
-              </div>
-              <button
-                type="button"
-                aria-label="Close details panel"
-                onClick={() => setSelectedRow(null)}
-                className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5 text-xs">
-              <div className="p-3 rounded-md bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800">
-                <div className="text-zinc-500 dark:text-zinc-400">Principal</div>
-                <div className="font-mono text-zinc-900 dark:text-zinc-100 mt-0.5 break-all">
-                  {selectedRow.userIamPrincipal}
-                </div>
-              </div>
-              <div className="p-3 rounded-md bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800">
-                <div className="text-zinc-500 dark:text-zinc-400">Model / Surface</div>
-                <div className="font-mono text-zinc-900 dark:text-zinc-100 mt-0.5">
-                  {selectedRow.model_used || selectedRow.product}
-                </div>
-              </div>
-              <div className="p-3 rounded-md bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800">
-                <div className="text-zinc-500 dark:text-zinc-400">Agent</div>
-                <div className="text-zinc-900 dark:text-zinc-100 mt-0.5 font-medium">
-                  {selectedRow.agent_name || '—'}
-                </div>
-              </div>
-              <div className="p-3 rounded-md bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800">
-                <div className="text-zinc-500 dark:text-zinc-400">Grounding Citations</div>
-                <div className="font-mono text-zinc-900 dark:text-zinc-100 mt-0.5">
-                  {selectedRow.grounding_reference_count ?? 0} refs · {selectedRow.answer_state || 'OK'}
-                </div>
-              </div>
-            </div>
-
-            {selectedRow.userQuery && (
-              <div className="p-3 rounded-md bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800">
-                <div className="text-xs text-zinc-500 dark:text-zinc-400 mb-1">User Prompt / Query</div>
-                <p className="text-xs text-zinc-900 dark:text-zinc-100 leading-relaxed whitespace-pre-wrap">
-                  {selectedRow.userQuery}
-                </p>
-              </div>
-            )}
-
-            {selectedRow.serviceTextReply && (
-              <div className="p-3 rounded-md bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800">
-                <div className="text-xs text-zinc-500 dark:text-zinc-400 mb-1">Service Reply Excerpt</div>
-                <p className="text-xs text-zinc-700 dark:text-zinc-300 leading-relaxed whitespace-pre-wrap">
-                  {selectedRow.serviceTextReply}
-                </p>
-              </div>
-            )}
-
-            {(selectedRow.skipped_reasons || selectedRow.feedback_comment) && (
-              <div className="p-3 rounded-md bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 text-xs">
-                <div className="font-medium text-amber-800 dark:text-amber-300 mb-1">Diagnostic Signal</div>
-                <div className="font-mono text-amber-900 dark:text-amber-200 break-all">
-                  {selectedRow.skipped_reasons || selectedRow.feedback_comment}
-                </div>
-              </div>
-            )}
-
-            <div className="p-3 rounded-md bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-[11px] font-mono space-y-1 text-zinc-500 dark:text-zinc-400">
-              <div>Engine: {selectedRow.engine_id || '—'}</div>
-              <div>Session: {selectedRow.session_id || '—'}</div>
-              <div>Attribution: {selectedRow.serviceAttributionToken || '—'}</div>
-              {Number(selectedRow.coscientist_tokens || 0) > 0 && (
-                <div>Co-Scientist Tokens: {fmtNum(selectedRow.coscientist_tokens)}</div>
-              )}
-            </div>
-          </aside>
-        )}
-      </div>
+      </section>
     </div>
   )
 }

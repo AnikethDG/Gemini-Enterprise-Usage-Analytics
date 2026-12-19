@@ -1,365 +1,306 @@
-import React, { useCallback, useEffect, useState } from 'react'
-import {
-  BarChart3,
-  Users,
-  Bot,
-  ThumbsUp,
-  BookOpen,
-  ShieldCheck,
-  Layers,
-  Sun,
-  Moon,
-  RefreshCw,
-  AlertCircle,
-  Database,
-} from 'lucide-react'
+import React, { useEffect, useState } from 'react'
+import { Sun, Moon, RefreshCw, CalendarDays, ChevronDown, UserRound, BookOpen, MessageSquare, Info, X, ExternalLink } from 'lucide-react'
 import OverviewTab from './components/OverviewTab.jsx'
+import AdoptionTab from './components/AdoptionTab.jsx'
 import UsersTab from './components/UsersTab.jsx'
 import AgentsModelsTab from './components/AgentsModelsTab.jsx'
 import { QualityTab, NotebookLMTab } from './components/QualityNotebookTab.jsx'
 import AuditTab from './components/AuditTab.jsx'
 import ArchitectureTab from './components/ArchitectureTab.jsx'
 
-const TABS = [
-  { id: 'overview', label: 'Executive Overview & ROI', icon: BarChart3 },
-  { id: 'users', label: 'User-Level Adoption', icon: Users },
-  { id: 'agents', label: 'Agents, Models & Tokens', icon: Bot },
-  { id: 'quality', label: 'Quality & Knowledge Gaps', icon: ThumbsUp },
-  { id: 'notebooklm', label: 'NotebookLM Enterprise', icon: BookOpen },
-  { id: 'audit', label: 'Security & Forensic Audit', icon: ShieldCheck },
-  { id: 'architecture', label: 'Architecture & Health', icon: Layers },
-]
+// Each report answers one question: id -> [name, endpoint, heading].
+const TABS = {
+  overview: ['Overview', 'overview'],
+  adoption: ['Adoption', 'adoption', 'Who is using Gemini Enterprise?'],
+  quality: ['Usage & quality', 'quality', 'How much is it used, and how well does it answer?'],
+  agents: ['Agents & NotebookLM', 'agents-models', 'Which agents and models are in use?'],
+  value: ['Value', 'overview'],
+  users: ['Users', 'users', 'What does each account do?'],
+  audit: ['Activity review', 'audit', 'Which events need review?'],
+  architecture: ['Data sources', 'architecture', 'How is usage measured?'],
+}
+// Data sources is reference material, reached from the footer rather than the report bar.
+const REPORTS = Object.entries(TABS).filter(([id]) => id !== 'architecture')
+// The two sections of the Agents & NotebookLM report.
+const VIEWS = {
+  agents: ['Agents and models', 'agents-models', 'Which agents and models are in use?'],
+  notebooklm: ['NotebookLM', 'notebooklm', 'How are teams using NotebookLM?'],
+}
+const PERIODS = [7, 14, 30, 60, 90]
+const ACCOUNT_DEFAULTS = { dept: 'all', tier: 'all', sort: 'interactions', q: '', page: 1, page_size: 25, unmask: false }
+const AUDIT_DEFAULTS = { product: 'all', category: 'all', method: '', q: '', page: 1, page_size: 25, unmask: false }
+const initial = new URLSearchParams(window.location.search)
+// Links saved before NotebookLM moved under Agents still open the right section.
+const firstView = initial.get('tab') === 'notebooklm' || initial.get('view') === 'notebooklm' ? 'notebooklm' : 'agents'
+const firstTab = initial.get('tab') === 'notebooklm' ? 'agents' : Object.hasOwn(TABS, initial.get('tab')) ? initial.get('tab') : 'overview'
+const settingsKey = 'ge-analytics:preferences'
 
-const DAY_OPTIONS = [7, 14, 30, 60, 90]
+// Never persist identities, filter text, or account reveal choices.
+function initialPreferences() {
+  let saved
+  try { saved = JSON.parse(window.sessionStorage.getItem(settingsKey)) } catch { /* Memory-only if storage is disabled. */ }
+  const theme = initial.get('theme') ?? saved?.theme
+  const days = Number(initial.get('days') ?? saved?.days)
+  return { dark: theme === 'dark', days: PERIODS.includes(days) ? days : 30 }
+}
+const preferences = initialPreferences()
+const asOf = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
+})
 
-export default function App() {
-  const [isDark, setIsDark] = useState(true)
-  const [activeTab, setActiveTab] = useState('overview')
-  const [mode, setMode] = useState('demo')
-  const [days, setDays] = useState(30)
-  const [health, setHealth] = useState(null)
-  const [tabData, setTabData] = useState({})
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
-  const [userFilters, setUserFilters] = useState({
-    dept: 'all',
-    tier: 'all',
-    sort: 'tokens',
-    q: '',
-    page: 1,
-    page_size: 25,
-    unmask: false,
-  })
-  const [auditFilters, setAuditFilters] = useState({
-    product: 'all',
-    category: 'all',
-    method: '',
-    q: '',
-    page: 1,
-    page_size: 25,
-    unmask: false,
-  })
-
-  useEffect(() => {
-    const root = document.documentElement
-    if (isDark) root.classList.add('dark')
-    else root.classList.remove('dark')
-  }, [isDark])
-
-  const fetchJson = useCallback(async (url) => {
-    const resp = await fetch(url, { headers: { Accept: 'application/json' } })
-    const body = await resp.json().catch(() => ({}))
-    if (!resp.ok) {
-      throw new Error(body.error || `Request failed with status ${resp.status}`)
-    }
-    return body
-  }, [])
-
-  const loadHealth = useCallback(
-    async (refresh = false) => {
-      try {
-        const res = await fetchJson(`/api/health?mode=${mode}&refresh=${refresh}`)
-        setHealth(res)
-      } catch {
-        // surfaced cleanly by active tab call if backend unreachable
-      }
-    },
-    [fetchJson, mode]
+function DataStamp({ data }) {
+  const materialized = data?.materialized === true
+  const timestamp = materialized ? data.materialized_at_utc : data?.data_as_of_utc || data?.health?.checked_at_utc
+  const time = typeof timestamp === 'string' ? Date.parse(timestamp) : NaN
+  if (!Number.isFinite(time)) {
+    return materialized ? <span id="data-stamp" className="stamp">Refresh time unavailable</span> : null
+  }
+  return (
+    <span id="data-stamp" className="stamp">
+      {materialized ? 'Data refreshed' : 'As of'} <time dateTime={new Date(time).toISOString()}>{asOf.format(time)} UTC</time>
+    </span>
   )
+}
 
-  const loadActiveTab = useCallback(
-    async (refresh = false) => {
-      setLoading(true)
-      setError('')
-      try {
-        let url = ''
-        if (activeTab === 'overview') {
-          url = `/api/overview?mode=${mode}&days=${days}&refresh=${refresh}`
-        } else if (activeTab === 'users') {
-          const qs = new URLSearchParams({
-            mode,
-            days: String(days),
-            dept: userFilters.dept,
-            tier: userFilters.tier,
-            sort: userFilters.sort,
-            q: userFilters.q,
-            page: String(userFilters.page),
-            page_size: String(userFilters.page_size),
-            unmask: String(userFilters.unmask),
-            refresh: String(refresh),
-          })
-          url = `/api/users?${qs.toString()}`
-        } else if (activeTab === 'agents') {
-          url = `/api/agents-models?mode=${mode}&days=${days}&refresh=${refresh}`
-        } else if (activeTab === 'quality') {
-          url = `/api/quality?mode=${mode}&days=${days}&refresh=${refresh}`
-        } else if (activeTab === 'notebooklm') {
-          url = `/api/notebooklm?mode=${mode}&days=${days}&refresh=${refresh}`
-        } else if (activeTab === 'audit') {
-          const qs = new URLSearchParams({
-            mode,
-            days: String(days),
-            product: auditFilters.product,
-            category: auditFilters.category,
-            method: auditFilters.method,
-            q: auditFilters.q,
-            page: String(auditFilters.page),
-            page_size: String(auditFilters.page_size),
-            unmask: String(auditFilters.unmask),
-            refresh: String(refresh),
-          })
-          url = `/api/audit?${qs.toString()}`
-        } else {
-          url = `/api/architecture?mode=${mode}&refresh=${refresh}`
-        }
-        const payload = await fetchJson(url)
-        setTabData((prev) => ({ ...prev, [activeTab]: payload }))
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Unable to load analytics data.')
-      } finally {
-        setLoading(false)
-      }
-    },
-    [activeTab, mode, days, userFilters, auditFilters, fetchJson]
-  )
+function Profile({ viewerName, isDark, setIsDark }) {
+  const [open, setOpen] = useState(false)
+  const container = React.useRef(null)
+  const trigger = React.useRef(null)
+  const dialog = React.useRef(null)
+  const [page, setPage] = useState('docs')
+  const [profile, setProfile] = useState(null)
+  const display = profile?.name || viewerName
+  const name = typeof display === 'string' && /^[\p{L}\p{M}\p{N} _.'’-]{1,80}$/u.test(display) ? display.trim() : ''
 
   useEffect(() => {
-    loadHealth(false)
-  }, [loadHealth])
+    if (!open || profile) return
+    const controller = new AbortController()
+    fetch('/api/profile', { cache: 'no-store', signal: controller.signal })
+      .then(response => response.ok ? response.json() : null)
+      .then(value => {
+        if (!controller.signal.aborted && typeof value?.email === 'string') setProfile(value)
+      })
+      .catch(() => { /* Optional metadata should not prevent using the menu. */ })
+    return () => controller.abort()
+  }, [open, profile])
 
-  useEffect(() => {
-    loadActiveTab(false)
-  }, [loadActiveTab])
-
-  const handleRefresh = () => {
-    loadHealth(true)
-    loadActiveTab(true)
+  function showPage(next) {
+    setOpen(false)
+    setPage(next)
+    dialog.current.showModal()
   }
 
+  useEffect(() => {
+    if (!open) return
+    function closeOutside(event) {
+      if (!container.current?.contains(event.target)) setOpen(false)
+    }
+    function onKeyDown(event) {
+      if (event.key === 'Escape') {
+        setOpen(false)
+        trigger.current?.focus()
+      }
+    }
+    document.addEventListener('pointerdown', closeOutside)
+    document.addEventListener('focusin', closeOutside)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', closeOutside)
+      document.removeEventListener('focusin', closeOutside)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [open])
+
   return (
-    <div className="min-h-screen bg-zinc-50 dark:bg-[#09090b] text-zinc-950 dark:text-zinc-50 transition-colors duration-200">
-      <div className="max-w-[1600px] mx-auto px-4 sm:px-6 py-6">
-        {/* Header Row */}
-        <header className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 pb-5 border-b border-zinc-200 dark:border-zinc-800">
+    <div className="profile" ref={container}>
+      <button id="profile-button" type="button" className="profile-button" ref={trigger}
+        aria-label={name ? `Profile and theme for ${name}` : 'Profile and theme'} aria-expanded={open}
+        aria-controls="profile-panel" onClick={() => setOpen(v => !v)}>
+        {name && <span className="viewer-name">{name}</span>}
+        <span className="profile-avatar"><UserRound size={20} aria-hidden="true"/></span>
+      </button>
+      <section id="profile-panel" className="profile-panel" aria-labelledby="profile-name" hidden={!open}>
+        <div className="profile-identity">
+          <strong id="profile-name">{name || 'Profile'}</strong>
+          {open && profile?.email && <p id="profile-email">{profile.email}</p>}
+        </div>
+        <fieldset id="theme" className="theme-options">
+          <legend>Theme</legend>
           <div>
-            <div className="flex items-center gap-2.5 flex-wrap">
-              <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-zinc-950 dark:text-zinc-50">
-                Gemini Enterprise Executive Analytics
-              </h1>
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-mono bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/50">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                BigQuery Live
-              </span>
-            </div>
-            <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-1">
-              CIO Adoption, CFO Seat ROI, Model Tokenomics, NotebookLM Insights &amp; CISO Forensic Audit powered by Cloud Logging Audit Sinks.
-            </p>
+            <label><Sun size={16} aria-hidden="true"/> Light
+              <input id="theme-light" type="radio" name="theme" value="light" checked={!isDark} onChange={() => setIsDark(false)}/>
+            </label>
+            <label><Moon size={16} aria-hidden="true"/> Dark
+              <input id="theme-dark" type="radio" name="theme" value="dark" checked={isDark} onChange={() => setIsDark(true)}/>
+            </label>
           </div>
+        </fieldset>
+        <div className="profile-actions">
+          <button id="profile-docs" type="button" onClick={() => showPage('docs')}><BookOpen size={17} aria-hidden="true"/>Documentation</button>
+          <a id="profile-feedback" href="mailto:?subject=Gemini%20Enterprise%20Adoption%20%26%20value%20feedback" title="Open an email draft and choose a recipient" onClick={() => setOpen(false)}><MessageSquare size={17} aria-hidden="true"/>Send feedback</a>
+          <button id="profile-about" type="button" onClick={() => showPage('about')}><Info size={17} aria-hidden="true"/>About this application</button>
+        </div>
+      </section>
+      <dialog className="profile-dialog" ref={dialog} aria-labelledby="profile-dialog-title" onClose={() => trigger.current?.focus()}>
+        <div className="panel-top">
+          <h2 id="profile-dialog-title">{page === 'docs' ? 'Documentation' : 'About this application'}</h2>
+          <button className="profile-close" type="button" aria-label="Close dialog" onClick={() => dialog.current.close()}><X size={19}/></button>
+        </div>
+        {page === 'docs' ? <>
+          <p><strong>Overview.</strong> Select a metric to explore its breakdown. Select a department to see its active accounts. Expand “How to read these figures” for the definitions.</p>
+          <p><strong>Adoption, Usage &amp; quality, Agents &amp; NotebookLM.</strong> These cover the measures on the Analytics page of Gemini Enterprise, then add seats, departments, sources, review prompts and token use.</p>
+          <p><strong>Value.</strong> Adjust the cost and time assumptions to see the monthly break-even point. These are estimates, not measured savings.</p>
+          <p><strong>Users and Activity review.</strong> Compare individual accounts, or search the audit events behind every figure.</p>
+          <p><strong>Reporting period.</strong> The top bar changes the date range. Dates use UTC. Your theme and period apply only to this browser tab.</p>
+          <a href="https://docs.cloud.google.com/gemini/enterprise/docs/view-analytics" target="_blank" rel="noopener noreferrer">Gemini Enterprise analytics guide <ExternalLink size={14}/></a>
+        </> : <>
+          <p><strong>Gemini Enterprise · Adoption &amp; value</strong></p>
+          <p>This dashboard uses Gemini Enterprise and NotebookLM activity in BigQuery to show account adoption, answer delivery, feedback and usage by department.</p>
+          <p>The local profile identifies the viewer for display only. It does not grant access to any Google Cloud resources.</p>
+        </>}
+      </dialog>
+    </div>
+  )
+}
 
-          <div className="flex flex-wrap xl:flex-nowrap items-center gap-2 shrink-0">
-            {/* Segmented Mode Control */}
-            <div className="inline-flex items-center bg-zinc-200/70 dark:bg-zinc-900 p-1 rounded-lg border border-zinc-200 dark:border-zinc-800 shrink-0">
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() => {
-                  if (mode !== 'demo') {
-                    setTabData({})
-                    setMode('demo')
-                  }
-                }}
-                className={`px-2.5 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-all flex items-center gap-1.5 disabled:opacity-60 ${
-                  mode === 'demo'
-                    ? 'bg-white dark:bg-zinc-800 text-blue-600 dark:text-blue-400 shadow-sm'
-                    : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
-                }`}
-              >
-                <Database className="w-3.5 h-3.5" />
-                Enterprise Demo (5K)
-              </button>
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() => {
-                  if (mode !== 'live') {
-                    setTabData({})
-                    setMode('live')
-                  }
-                }}
-                className={`px-2.5 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-all flex items-center gap-1.5 disabled:opacity-60 ${
-                  mode === 'live'
-                    ? 'bg-white dark:bg-zinc-800 text-emerald-600 dark:text-emerald-400 shadow-sm'
-                    : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
-                }`}
-              >
-                Live Logs
-                {health && (
-                  <span className="font-mono text-[10px] px-1.5 py-0.2 rounded bg-zinc-100 dark:bg-zinc-950 text-zinc-600 dark:text-zinc-300">
-                    {(health.live_ge_records || 0) + (health.live_otel_token_records || 0)}
-                  </span>
-                )}
-              </button>
-            </div>
+export default function App() {
+  const [isDark, setIsDark] = useState(preferences.dark)
+  const [tab, setTab] = useState(firstTab)
+  const [view, setView] = useState(firstView)
+  const [days, setDays] = useState(preferences.days)
+  const [userFilters, setUserFilters] = useState(ACCOUNT_DEFAULTS)
+  const [auditFilters, setAuditFilters] = useState(AUDIT_DEFAULTS)
+  const [revision, setRevision] = useState(0)
+  const [result, setResult] = useState(null)
+  const [label, endpoint, heading] = tab === 'agents' ? VIEWS[view] : TABS[tab]
+  const filters = tab === 'users' ? userFilters : tab === 'audit' ? auditFilters : {}
+  const query = new URLSearchParams({ mode: 'live', days, ...filters })
+  const path = `/api/${endpoint}?${query}`
+  const key = `${path}:${revision}`
+  const loading = result?.key !== key
+  const data = loading ? null : result?.data
+  const error = !loading && !data
+  const pendingRefresh = React.useRef(false)
+  const refresh = () => {
+    pendingRefresh.current = true
+    setRevision(n => n + 1)
+  }
 
-            {/* Timeframe Selector */}
-            <div className="inline-flex items-center bg-zinc-200/70 dark:bg-zinc-900 p-1 rounded-lg border border-zinc-200 dark:border-zinc-800">
-              {DAY_OPTIONS.map((d) => (
-                <button
-                  key={d}
-                  type="button"
-                  disabled={loading}
-                  onClick={() => setDays(d)}
-                  className={`px-2.5 py-1.5 rounded-md text-xs font-mono font-medium transition-all disabled:opacity-60 ${
-                    days === d
-                      ? 'bg-white dark:bg-zinc-800 text-blue-600 dark:text-blue-400 shadow-sm'
-                      : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
-                  }`}
-                >
-                  {d}D
-                </button>
-              ))}
-            </div>
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', isDark)
+    try {
+      window.sessionStorage.setItem(settingsKey, JSON.stringify({ theme: isDark ? 'dark' : 'light', days }))
+    } catch { /* React state still works in browsers that disallow storage. */ }
+  }, [isDark, days])
 
-            {/* Refresh */}
-            <button
-              type="button"
-              disabled={loading}
-              onClick={handleRefresh}
-              aria-label="Refresh analytics"
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-white dark:bg-[#0c0c0f] border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-900 text-zinc-700 dark:text-zinc-200 shadow-sm transition-colors disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              Refresh
-            </button>
+  useEffect(() => {
+    // Keep report deep links shareable without carrying the viewer's preferences.
+    window.history.replaceState(null, '', `?tab=${tab}${tab === 'agents' && view === 'notebooklm' ? '&view=notebooklm' : ''}`)
+  }, [tab, view])
 
-            {/* Dark/Light Theme Toggle */}
-            <button
-              type="button"
-              onClick={() => setIsDark((prev) => !prev)}
-              aria-label="Toggle dark mode"
-              className="p-2 rounded-lg bg-white dark:bg-[#0c0c0f] border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-900 text-zinc-700 dark:text-zinc-200 shadow-sm transition-colors"
-            >
-              {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+  useEffect(() => {
+    const controller = new AbortController()
+    const force = pendingRefresh.current
+    pendingRefresh.current = false
+    const load = async () => {
+      try {
+        const response = await fetch(`${path}&refresh=${force}`, {
+          signal: controller.signal, headers: { Accept: 'application/json' }, cache: 'no-store',
+        })
+        if (!response.ok) throw new Error('Unavailable')
+        const body = await response.json()
+        if ((body.mode ?? body.health?.active_mode) !== 'live') throw new Error('Unexpected data source')
+        if (!controller.signal.aborted) setResult({ key, data: body })
+      } catch {
+        if (!controller.signal.aborted) setResult({ key, data: null })
+      }
+    }
+    load()
+    return () => controller.abort()
+  }, [key, path])
+
+  function navigate(target, department) {
+    const next = target === 'notebooklm' ? 'agents' : target
+    if (!Object.hasOwn(TABS, next)) return
+    setUserFilters({ ...ACCOUNT_DEFAULTS, dept: department || 'all' })
+    setAuditFilters(AUDIT_DEFAULTS)
+    setView(target === 'notebooklm' ? 'notebooklm' : 'agents')
+    setTab(next)
+    window.scrollTo(0, 0)
+  }
+  function setPeriod(event) {
+    const period = Number(event.target.value)
+    if (!PERIODS.includes(period)) return
+    setDays(period)
+    setUserFilters(f => ({ ...f, tier: 'all', page: 1, unmask: false }))
+    setAuditFilters(f => ({ ...f, page: 1, unmask: false }))
+  }
+  return (
+    <div className="review-shell">
+      <header className="report-header">
+        <div className="page-width masthead">
+          <div className="wordmark">
+            <img id="gemini-enterprise-logo" src="/assets/gemini-enterprise.png" width="31" height="31" alt="Gemini Enterprise" aria-hidden="true"/>
+            <span className="brand-name">Gemini Enterprise <span className="tool-name">Adoption &amp; value</span></span>
+          </div>
+          <div className="mast-actions">
+            <DataStamp data={data}/>
+            {tab !== 'architecture' && tab !== 'value' && (
+              <label className="period-control"><CalendarDays size={15}/>
+                <select id="period" aria-label="Reporting period" value={days} onChange={setPeriod} disabled={loading}>
+                  {PERIODS.map(d => <option key={d} value={d}>Last {d} days</option>)}
+                </select><ChevronDown size={14}/>
+              </label>
+            )}
+            <button id="refresh" type="button" className="head-action" onClick={refresh} aria-label="Refresh data" title="Refresh data" disabled={loading}>
+              <RefreshCw size={16} className={loading ? 'animate-spin' : ''}/>
             </button>
           </div>
-        </header>
-
-        {/* Underline Navigation Tabs */}
-        <nav className="flex items-center gap-1 overflow-x-auto border-b border-zinc-200 dark:border-zinc-800 mt-2 mb-6">
-          {TABS.map((t) => {
-            const Icon = t.icon
-            const isActive = activeTab === t.id
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setActiveTab(t.id)}
-                className={`inline-flex items-center gap-2 px-4 py-3 text-sm font-medium whitespace-nowrap border-b-2 transition-colors ${
-                  isActive
-                    ? 'border-blue-500 text-blue-600 dark:text-blue-400'
-                    : 'border-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 hover:border-zinc-300 dark:hover:border-zinc-700'
-                }`}
-              >
-                <Icon className="w-4 h-4" />
-                {t.label}
-              </button>
-            )
-          })}
+          <Profile viewerName={result?.data?.viewer_name} isDark={isDark} setIsDark={setIsDark}/>
+        </div>
+        <label className="page-width mobile-nav">Report
+          <select id="report-select" aria-label="Report" value={tab} onChange={e => navigate(e.target.value)}>
+            {REPORTS.map(([id, [name]]) => <option key={id} value={id}>{name}</option>)}
+            {tab === 'architecture' && <option value="architecture">Data sources</option>}
+          </select><ChevronDown size={16}/>
+        </label>
+        <nav className="page-width report-nav" aria-label="Reports">
+          {REPORTS.map(([id, [name]]) => (
+            <button id={`nav-${id}`} key={id} type="button" aria-current={tab === id ? 'page' : undefined}
+              onClick={event => { navigate(id); event.currentTarget.scrollIntoView({block:'nearest', inline:'nearest'}) }}>
+              {name}
+            </button>
+          ))}
         </nav>
-
-        {/* Error Alert */}
-        {error && (
-          <div className="mb-6 p-4 rounded-lg bg-rose-50 dark:bg-rose-900/20 border border-rose-200 dark:border-rose-800/40 text-rose-800 dark:text-rose-300 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 text-sm">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{error}</span>
-            </div>
-            <button
-              type="button"
-              onClick={handleRefresh}
-              className="px-3 py-1 rounded-md text-xs font-medium bg-rose-600 text-white hover:bg-rose-700 transition-colors"
-            >
-              Retry
-            </button>
+      </header>
+      <main className="page-width report-content" aria-busy={loading}>
+        {error && <div className="paper data-error" role="alert"><h1>We couldn’t load this report.</h1><p>Check access to the project and its reporting tables, then try again.</p><button className="text-action" onClick={refresh}>Try again →</button></div>}
+        {tab === 'agents' && (
+          <div className="switch view-switch" role="group" aria-label="Section of this report">
+            {Object.entries(VIEWS).map(([id, [name]]) => (
+              <button key={id} id={`view-${id}`} type="button" aria-pressed={view === id} onClick={() => setView(id)}>{name}</button>
+            ))}
           </div>
         )}
-
-        {/* Loading Skeleton on initial empty tab */}
-        {loading && !tabData[activeTab] ? (
-          <div className="space-y-4">
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-              {[1, 2, 3, 4].map((i) => (
-                <div
-                  key={i}
-                  className="h-32 rounded-xl animate-pulse bg-zinc-200 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800"
-                />
-              ))}
-            </div>
-            <div className="h-80 rounded-xl animate-pulse bg-zinc-200 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800" />
-          </div>
-        ) : (
-          <main>
-            {activeTab === 'overview' && (
-              <OverviewTab data={tabData.overview} days={days} mode={mode} isDark={isDark} />
+        {loading && <div className="report-wait" role="status">Loading {label}…<div className="animate-pulse"/><div className="animate-pulse"/></div>}
+        {data && <>
+          {heading && <div className="section-heading"><div className="kicker">{label}{data.pilot_traffic && tab !== 'architecture' && ' / Controlled pilot'}</div><h1>{heading}</h1>
+            {data.pilot_traffic && tab === 'quality' && <p className="lead">Pilot requests and ratings were scripted to test the measurement. They do not show employee demand or satisfaction.</p>}
+            {data.pilot_traffic && tab === 'adoption' && Number(data.totals?.service_accounts) > 0 && (
+              <p className="lead">{Number(data.totals.service_accounts)} of {Number(data.totals.total_users)} active users are service accounts sending scripted pilot traffic. Read these charts as a test of the measurement, not as employee adoption.</p>
             )}
-            {activeTab === 'users' && (
-              <UsersTab
-                data={tabData.users}
-                filters={userFilters}
-                setFilters={setUserFilters}
-                loading={loading}
-                mode={mode}
-                days={days}
-                isDark={isDark}
-              />
-            )}
-            {activeTab === 'agents' && <AgentsModelsTab data={tabData.agents} isDark={isDark} />}
-            {activeTab === 'quality' && <QualityTab data={tabData.quality} isDark={isDark} />}
-            {activeTab === 'notebooklm' && (
-              <NotebookLMTab data={tabData.notebooklm} isDark={isDark} />
-            )}
-            {activeTab === 'audit' && (
-              <AuditTab
-                data={tabData.audit}
-                filters={auditFilters}
-                setFilters={setAuditFilters}
-                loading={loading}
-              />
-            )}
-            {activeTab === 'architecture' && <ArchitectureTab data={tabData.architecture} />}
-          </main>
-        )}
-
-        {/* Minimal Footer */}
-        <footer className="mt-10 pt-4 border-t border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-500">
-          <span>
-            Gemini Enterprise &amp; NotebookLM Usage Analytics · Zero-Collision BigQuery Pipeline + Executive Command Center
-          </span>
-          <span className="font-mono">
-            Project: {health?.project_id || '—'} · Mode: {mode} · Loopback BFF :8050
-          </span>
-        </footer>
-      </div>
+          </div>}
+          {endpoint === 'overview' && <OverviewTab data={data} days={days} isDark={isDark} onNavigate={navigate} businessCase={tab === 'value'} />}
+          {tab === 'adoption' && <AdoptionTab data={data} days={days} isDark={isDark} onNavigate={navigate}/>}
+          {tab === 'users' && <UsersTab data={data} filters={userFilters} setFilters={setUserFilters} loading={loading} days={days} isDark={isDark}/>}
+          {tab === 'agents' && view === 'agents' && <AgentsModelsTab data={data} isDark={isDark}/>}
+          {tab === 'quality' && <QualityTab data={data} isDark={isDark}/>}
+          {tab === 'agents' && view === 'notebooklm' && <NotebookLMTab data={data} isDark={isDark}/>}
+          {tab === 'audit' && <AuditTab data={data} filters={auditFilters} setFilters={setAuditFilters} loading={loading}/>}
+          {tab === 'architecture' && <ArchitectureTab data={data}/>}
+        </>}
+      </main>
+      <footer className="page-width report-foot"><span>Gemini Enterprise &amp; NotebookLM</span><span>Source: Google Cloud usage data · All times UTC · <button type="button" id="foot-sources" className="foot-link" onClick={() => navigate('architecture')}>Data sources</button></span></footer>
     </div>
   )
 }
